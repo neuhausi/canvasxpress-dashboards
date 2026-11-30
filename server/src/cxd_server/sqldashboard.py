@@ -84,6 +84,20 @@ class SqlDashboardStore:
             sa.Column("created_at", sa.Text, nullable=False),
         )
         sa.Index("cxd_asks_board", self._asks.c.owner, self._asks.c.dashboard_id, self._asks.c.created_at)
+        # Per-user bearer tokens for native clients (iOS Figure-Capture plan P4a). Only the hash is
+        # stored; the plaintext is returned once and is unrecoverable afterwards.
+        self._tokens = sa.Table(
+            "cxd_api_tokens",
+            metadata,
+            sa.Column("id", sa.Text, primary_key=True),
+            sa.Column("username", sa.Text, nullable=False),
+            sa.Column("token_hash", sa.Text, nullable=False, unique=True),
+            sa.Column("label", sa.Text),
+            sa.Column("created_at", sa.Text, nullable=False),
+            sa.Column("last_used_at", sa.Text),
+            sa.Column("revoked_at", sa.Text),
+        )
+        sa.Index("cxd_api_tokens_user", self._tokens.c.username)
         metadata.create_all(self._engine)
         # Migrate tables created before is_admin / locked existed (no-op if present).
         for ddl in ("ALTER TABLE cxd_users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
@@ -163,7 +177,62 @@ class SqlDashboardStore:
             result = conn.execute(users.delete().where(users.c.username == username))
             for table in (dash, self._comments, self._asks):
                 conn.execute(table.delete().where(table.c.owner == username))
+            conn.execute(self._tokens.delete().where(self._tokens.c.username == username))
         return result.rowcount > 0
+
+    # ---- native-client API tokens ----
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        import hashlib
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_token(self, username: str, label: Optional[str] = None):
+        """Mint a per-user bearer token. Returns ``(token_id, plaintext)``; only the hash is stored."""
+        from datetime import datetime, timezone
+        token_id = secrets.token_urlsafe(9)
+        plaintext = "cxdt_" + secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc).isoformat()
+        with self._engine.begin() as conn:
+            conn.execute(self._tokens.insert().values(
+                id=token_id, username=username, token_hash=self._token_hash(plaintext),
+                label=label, created_at=now))
+        return token_id, plaintext
+
+    def user_for_token(self, token: Optional[str]) -> Optional[str]:
+        """The username a live (non-revoked) token acts as, or None. Updates ``last_used_at``."""
+        if not token:
+            return None
+        from datetime import datetime, timezone
+        tok = self._tokens
+        token_hash = self._token_hash(token)
+        with self._engine.begin() as conn:
+            row = conn.execute(self._sa.select(tok.c.id, tok.c.username).where(
+                (tok.c.token_hash == token_hash) & (tok.c.revoked_at.is_(None)))).first()
+            if not row:
+                return None
+            conn.execute(tok.update().where(tok.c.id == row[0]).values(
+                last_used_at=datetime.now(timezone.utc).isoformat()))
+        return row[1]
+
+    def revoke_token(self, username: str, token_id: str) -> bool:
+        """Revoke one of the user's own tokens. False if not theirs or already revoked."""
+        from datetime import datetime, timezone
+        tok = self._tokens
+        with self._engine.begin() as conn:
+            result = conn.execute(tok.update().where(
+                (tok.c.id == token_id) & (tok.c.username == username) & (tok.c.revoked_at.is_(None))
+            ).values(revoked_at=datetime.now(timezone.utc).isoformat()))
+        return result.rowcount > 0
+
+    def list_tokens(self, username: str) -> List[dict]:
+        """The user's tokens (never the plaintext), newest first, including revoked ones."""
+        tok = self._tokens
+        with self._engine.connect() as conn:
+            rows = conn.execute(self._sa.select(
+                tok.c.id, tok.c.label, tok.c.created_at, tok.c.last_used_at, tok.c.revoked_at
+            ).where(tok.c.username == username).order_by(tok.c.created_at.desc())).all()
+        return [{"id": r[0], "label": r[1], "created_at": r[2], "last_used_at": r[3],
+                 "revoked_at": r[4]} for r in rows]
 
     # ---- dashboards ----
     def save_dashboard(self, owner: str, spec: dict, updated_at: str) -> dict:

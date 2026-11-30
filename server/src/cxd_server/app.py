@@ -418,6 +418,17 @@ def _parse_mentions(body: str, known_users) -> list:
     return seen
 
 
+def safe_native_return_path(return_to):
+    """Accept only a relative path under ``/auth/native/`` as an OIDC return target (never an
+    absolute URL or an off-path redirect — an open redirect is a phishing primitive). Returns the
+    path when safe, else None."""
+    if not return_to or not return_to.startswith("/auth/native/"):
+        return None
+    if "//" in return_to or "\\" in return_to or ":" in return_to.split("?", 1)[0]:
+        return None
+    return return_to
+
+
 def create_dashboards_app(
     store: Optional[DashboardStore] = None,
     session_secret: Optional[str] = None,
@@ -708,6 +719,16 @@ def create_dashboards_app(
     connect_only = bool(posit_connect_auth) and os.getenv(
         "CXD_POSIT_CONNECT_ONLY", "off").lower() in ("on", "1", "true", "yes")
     password_login = not ((oidc and oidc.config.only) or connect_only)
+    # Native OAuth-style clients (the iOS Figure-Capture app): allowlisted
+    # client_id -> redirect_uri pairs for the PKCE authorize/token flow. Format:
+    # "client_id=redirect_uri[,client_id2=redirect_uri2]".
+    native_clients = {}
+    for pair in (os.getenv("CXD_NATIVE_CLIENTS") or "cxcapture=cxcapture://auth").split(","):
+        pair = pair.strip()
+        if "=" in pair:
+            cid, _, redirect = pair.partition("=")
+            native_clients[cid.strip()] = redirect.strip()
+    native_codes: dict = {}   # one-time code -> {username, challenge, redirect_uri, client_id, exp}
     # Electronic records: dashboard version history and e-signatures.
     records = RecordStore(governance._db)
     app.state.records = records
@@ -830,13 +851,18 @@ def create_dashboards_app(
 
     def require_user(request: Request) -> str:
         user = request.session.get("user")
-        if not user and api_key and api_user \
-                and request.headers.get("X-Cxd-Api-Key") == api_key:
+        if user:
+            return user
+        # Per-user bearer token (native clients, e.g. the iOS app): acts as that user.
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token_user = store.user_for_token(auth[7:].strip())
+            if token_user:
+                return token_user
+        if api_key and api_user and request.headers.get("X-Cxd-Api-Key") == api_key:
             # Service-token caller (CXD_API_KEY): no session, act as CXD_API_USER.
             return api_user
-        if not user:
-            raise HTTPException(status_code=401, detail="Not logged in")
-        return user
+        raise HTTPException(status_code=401, detail="Not logged in")
 
     def user_is_admin(username: Optional[str]) -> bool:
         """Effective admin check: the ``CXD_ADMINS`` config OR the persisted flag
@@ -1150,15 +1176,18 @@ def create_dashboards_app(
             % (html.escape(message), html.escape(app_url_for_errors)), status_code=status)
     app_url_for_errors = (publish_base_url or "").rstrip("/") + "/"
 
+    _safe_native_return = safe_native_return_path
+
     @app.get("/auth/oidc/login")
-    def oidc_login(request: Request, prompt: Optional[str] = None):
+    def oidc_login(request: Request, prompt: Optional[str] = None, return_to: Optional[str] = None):
         """Start single sign-on: send the browser to the identity provider."""
         if not oidc:
             raise HTTPException(status_code=404, detail="Single sign-on is not configured")
         verifier, challenge = pkce_pair()
         state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         request.session["oidc"] = {"state": state, "nonce": nonce, "verifier": verifier,
-                                   "at": int(time.time())}
+                                   "at": int(time.time()),
+                                   "return_to": _safe_native_return(return_to)}
         try:
             url = oidc.authorize_url(oidc_redirect_uri(request), state, nonce, challenge, prompt)
         except OidcError as exc:
@@ -1222,6 +1251,7 @@ def create_dashboards_app(
                     schedules.set_email(username, email, verified=True)
             except ScheduleError:
                 pass
+        return_to = _safe_native_return(pending.get("return_to"))
         request.session.clear()   # a fresh session for the signed-in user
         request.session["user"] = username
         request.session["sso"] = issuer
@@ -1229,7 +1259,162 @@ def create_dashboards_app(
         request.session["auth_at"] = int(time.time())
         note(request, target=username, issuer=issuer, created=created or None,
              groups=len(groups) if groups is not None else None)
-        return RedirectResponse(app_url(request), status_code=302)
+        # A native-client authorize that bounced through SSO resumes at its authorize URL.
+        return RedirectResponse(return_to or app_url(request), status_code=302)
+
+    # ---- native-client auth (PKCE, for the iOS Figure-Capture app) ----
+    import base64
+    from urllib.parse import urlencode
+    _TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "templates")
+
+    def _render_native_signin(request: Request, params: dict, error: str = "") -> HTMLResponse:
+        """Render the minimal server-side sign-in page for the native authorize step. A CSRF token
+        is stored in the session and echoed as a hidden field; the form posts to /auth/native/login."""
+        with open(os.path.join(_TEMPLATE_DIR, "native_signin.html"), encoding="utf-8") as fh:
+            template = fh.read()
+        csrf = secrets.token_urlsafe(24)
+        request.session["native_csrf"] = csrf
+        hidden = "".join(
+            '<input type="hidden" name="%s" value="%s">' % (html.escape(k), html.escape(params.get(k, "")))
+            for k in ("client_id", "redirect_uri", "code_challenge", "state"))
+        if password_login:
+            password_form = (
+                '<form method="post" action="%sauth/native/login">'
+                '<input type="hidden" name="csrf" value="%s">%s'
+                '<label>Username<input type="text" name="username" autocomplete="username" required></label>'
+                '<label>Password<input type="password" name="password" autocomplete="current-password" required></label>'
+                '<button type="submit">Sign in</button></form>'
+                % (html.escape(app_url(request)), html.escape(csrf), hidden))
+        else:
+            password_form = ""
+        oidc_button = ""
+        if oidc:
+            return_to = "/auth/native/authorize?" + urlencode(
+                {k: params.get(k, "") for k in ("client_id", "redirect_uri", "code_challenge", "state")})
+            oidc_button = ('<a class="oidc" href="%sauth/oidc/login?%s">Continue with %s</a>'
+                           % (html.escape(app_url(request)),
+                              html.escape(urlencode({"return_to": return_to})),
+                              html.escape(oidc.config.name)))
+        page = template.format(
+            brand=html.escape((brand or {}).get("name", "CanvasXpress Dashboards") if brand else "CanvasXpress Dashboards"),
+            client_label=html.escape(params.get("client_id", "this app")),
+            error_html=('<p class="err">%s</p>' % html.escape(error)) if error else "",
+            password_form=password_form, oidc_button=oidc_button)
+        return HTMLResponse(page, status_code=401 if error else 200)
+
+    def _issue_native_code(username: str, params: dict) -> str:
+        code = secrets.token_urlsafe(24)
+        now = time.time()
+        for stale in [c for c, v in native_codes.items() if v["exp"] < now]:
+            native_codes.pop(stale, None)
+        native_codes[code] = {"username": username, "challenge": params.get("code_challenge", ""),
+                              "redirect_uri": params["redirect_uri"],
+                              "client_id": params["client_id"], "exp": now + 60}
+        return code
+
+    def _native_params(client_id, redirect_uri, code_challenge, state) -> dict:
+        return {"client_id": client_id or "", "redirect_uri": redirect_uri or "",
+                "code_challenge": code_challenge or "", "state": state or ""}
+
+    def _valid_native_client(client_id, redirect_uri) -> bool:
+        return bool(client_id) and native_clients.get(client_id) == redirect_uri
+
+    @app.get("/auth/native/authorize")
+    def native_authorize(request: Request, client_id: str = "", redirect_uri: str = "",
+                         code_challenge: str = "", state: str = "",
+                         code_challenge_method: str = "S256"):
+        """PKCE authorize for a native client. With a session, redirect to the app's redirect_uri with
+        a one-time code; without one, render the sign-in page."""
+        if not _valid_native_client(client_id, redirect_uri):
+            raise HTTPException(status_code=400, detail="Unknown client_id / redirect_uri")
+        if code_challenge_method != "S256" or not code_challenge:
+            raise HTTPException(status_code=400, detail="code_challenge (S256) is required")
+        params = _native_params(client_id, redirect_uri, code_challenge, state)
+        user = request.session.get("user")
+        if not user:
+            return _render_native_signin(request, params)
+        code = _issue_native_code(user, params)
+        return RedirectResponse(redirect_uri + ("&" if "?" in redirect_uri else "?")
+                                + urlencode({"code": code, "state": state}), status_code=302)
+
+    @app.post("/auth/native/login")
+    async def native_login(request: Request):
+        """Password sign-in from the native authorize page; on success, resume the authorize step."""
+        form = await request.form()
+        params = _native_params(form.get("client_id"), form.get("redirect_uri"),
+                                form.get("code_challenge"), form.get("state"))
+        if not _valid_native_client(params["client_id"], params["redirect_uri"]):
+            raise HTTPException(status_code=400, detail="Unknown client_id / redirect_uri")
+        if not secrets.compare_digest(str(form.get("csrf", "")), str(request.session.get("native_csrf", ""))):
+            return _render_native_signin(request, params, "Your sign-in session expired. Try again.")
+        if not password_login:
+            return _render_native_signin(request, params, "Password sign-in is disabled here.")
+        username, password = str(form.get("username", "")), str(form.get("password", ""))
+        if oidc and oidc.config.only and username not in admins:
+            return _render_native_signin(request, params, "Sign in with %s." % oidc.config.name)
+        if not store.check_user(username, password):
+            return _render_native_signin(request, params, "Incorrect username or password.")
+        request.session.pop("native_csrf", None)
+        request.session["user"] = username
+        request.session["auth_at"] = int(time.time())
+        code = _issue_native_code(username, params)
+        return RedirectResponse(params["redirect_uri"] + ("&" if "?" in params["redirect_uri"] else "?")
+                                + urlencode({"code": code, "state": params["state"]}), status_code=302)
+
+    @app.post("/auth/native/token")
+    async def native_token(request: Request):
+        """Exchange a one-time code + PKCE verifier for a per-user bearer token (returned once)."""
+        if request.headers.get("content-type", "").startswith("application/json"):
+            body = await request.json()
+        else:
+            body = dict(await request.form())
+        code = str(body.get("code", ""))
+        verifier = str(body.get("code_verifier", ""))
+        record = native_codes.pop(code, None)
+        if not record or record["exp"] < time.time():
+            raise HTTPException(status_code=400, detail="Invalid or expired code")
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+        if not secrets.compare_digest(challenge, record["challenge"]):
+            raise HTTPException(status_code=400, detail="PKCE verification failed")
+        _token_id, token = store.create_token(record["username"], label=record["client_id"])
+        return {"token": token, "username": record["username"], "token_type": "Bearer"}
+
+    # ---- account: per-user token management + self-service deletion ----
+    @app.get("/api/account/tokens")
+    def account_list_tokens(request: Request):
+        user = require_user(request)
+        return {"tokens": store.list_tokens(user)}
+
+    @app.delete("/api/account/tokens/{token_id}")
+    def account_revoke_token(request: Request, token_id: str):
+        user = require_user(request)
+        if not store.revoke_token(user, token_id):
+            raise HTTPException(status_code=404, detail="No such token")
+        return {"tokens": store.list_tokens(user)}
+
+    @app.delete("/api/account")
+    async def delete_own_account(request: Request):
+        """Self-service account deletion (App Review 5.1.1(v)): re-auth, then the same cascade the
+        admin delete uses, plus the user's tokens and dashboards. SSO sessions re-auth is skipped
+        (they carry no local password); a password account must confirm its password."""
+        user = require_user(request)
+        sso = bool(request.session.get("sso"))
+        if not sso:
+            body = {}
+            try:
+                body = await request.json()
+            except Exception:  # noqa: BLE001
+                pass
+            if not store.check_user(user, str(body.get("password", ""))):
+                raise HTTPException(status_code=403, detail="Confirm your password to delete your account")
+        governance.forget_user(user)
+        schedules.forget_user(user)
+        identities.forget_user(user)
+        if not store.delete_user(user):   # also removes the user's api_tokens + dashboards
+            raise HTTPException(status_code=404, detail="No such user")
+        request.session.clear()
+        return {"deleted": user}
 
     @app.get("/auth/me")
     def me(request: Request):

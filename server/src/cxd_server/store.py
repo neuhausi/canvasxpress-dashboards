@@ -94,6 +94,16 @@ class DashboardStore:
             );
             CREATE INDEX IF NOT EXISTS asks_board
                 ON asks (owner, dashboard_id, created_at);
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id           TEXT PRIMARY KEY,
+                username     TEXT NOT NULL,   -- the user the token acts as
+                token_hash   TEXT NOT NULL UNIQUE,  -- sha256 of the plaintext; the token itself is never stored
+                label        TEXT,
+                created_at   TEXT NOT NULL,
+                last_used_at TEXT,
+                revoked_at   TEXT
+            );
+            CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (username);
             """
         )
         # Migrate DBs created before is_admin existed (no-op if already present).
@@ -176,6 +186,68 @@ class DashboardStore:
             self._conn.commit()
             return cur.rowcount > 0
 
+    # ---- native-client API tokens (per-user bearer tokens for the iOS app) ----
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_token(self, username: str, label: Optional[str] = None):
+        """Mint a per-user bearer token. Returns ``(token_id, plaintext)``; only the hash is stored,
+        so the plaintext is returned exactly once and is unrecoverable afterwards."""
+        from datetime import datetime, timezone
+        token_id = secrets.token_urlsafe(9)
+        plaintext = "cxdt_" + secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO api_tokens (id, username, token_hash, label, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (token_id, username, self._token_hash(plaintext), label, now),
+            )
+            self._conn.commit()
+        return token_id, plaintext
+
+    def user_for_token(self, token: Optional[str]) -> Optional[str]:
+        """The username a live (non-revoked) token acts as, or None. Updates ``last_used_at``."""
+        if not token:
+            return None
+        from datetime import datetime, timezone
+        token_hash = self._token_hash(token)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, username FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            self._conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                               (datetime.now(timezone.utc).isoformat(), row[0]))
+            self._conn.commit()
+        return row[1]
+
+    def revoke_token(self, username: str, token_id: str) -> bool:
+        """Revoke one of the user's own tokens. False if it is not theirs or already revoked."""
+        from datetime import datetime, timezone
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND username = ? "
+                "AND revoked_at IS NULL",
+                (datetime.now(timezone.utc).isoformat(), token_id, username),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_tokens(self, username: str) -> List[dict]:
+        """The user's tokens (never the plaintext), newest first, including revoked ones."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, label, created_at, last_used_at, revoked_at FROM api_tokens "
+                "WHERE username = ? ORDER BY created_at DESC",
+                (username,),
+            ).fetchall()
+        return [{"id": r[0], "label": r[1], "created_at": r[2], "last_used_at": r[3],
+                 "revoked_at": r[4]} for r in rows]
+
     def delete_user(self, username: str) -> bool:
         """Delete a user, their dashboards, and the comments and Ask history on
         those dashboards, in one transaction. False if user is absent. (Comments
@@ -188,6 +260,8 @@ class DashboardStore:
                 )
                 for table in ("dashboards", "comments", "asks"):
                     self._conn.execute("DELETE FROM %s WHERE owner = ?" % table, (username,))
+                # Native-client API tokens the user owns (keyed on username, not owner).
+                self._conn.execute("DELETE FROM api_tokens WHERE username = ?", (username,))
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
