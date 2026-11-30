@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 420px;
+         margin: 8vh auto; padding: 0 20px; }}
+  h1 {{ font-size: 1.3rem; }}
+  form {{ display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }}
+  label {{ font-size: .9rem; font-weight: 600; }}
+  input[type=text], input[type=password] {{ padding: 10px; font-size: 1rem;
+         border: 1px solid #8884; border-radius: 8px; width: 100%; box-sizing: border-box; }}
+  button {{ padding: 11px; font-size: 1rem; border: 0; border-radius: 8px;
+           background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }}
+  .oidc {{ background: #0000; color: #2563eb; border: 1px solid #2563eb; margin-top: 4px;
+          text-decoration: none; text-align: center; display: block; padding: 11px;
+          border-radius: 8px; }}
+  .err {{ color: #dc2626; font-size: .9rem; }}
+  .muted {{ color: #6b7280; font-size: .85rem; margin-top: 22px; }}
+</style>
+</head>
+<body>
+  <h1>Sign in to {brand}</h1>
+  <p class="muted">Authorize <strong>{client_label}</strong> to publish dashboards to your account.</p>
+  {error_html}
+  {password_form}
+  {oidc_button}
+  <p class="muted">Dashboards you publish are saved to your account and are private until you share them.</p>
+</body>
+</html>
