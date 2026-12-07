@@ -3,6 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Keep the live builder tool out of the search index (Google Search Console
+       "Duplicate without user-selected canonical" on /dashboards/ and its
+       ?open=<example> variants). The dashboards STORY is indexed via the
+       content page canvasxpress.org/dashboards-guide.html; this is the
+       interactive app, not an SEO landing page. follow = still crawl its links
+       back to the content pages. scripts/build.mjs carries this through verbatim
+       into the served static/index.html shell. -->
+  <meta name="robots" content="noindex,follow" />
   <link rel="icon" href="/favicon.png" />
   <title>CanvasXpress Dashboards — no-code builder</title>
 
