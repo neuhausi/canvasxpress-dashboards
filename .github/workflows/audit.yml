@@ -1,0 +1,54 @@
+name: security audit
+
+# Fails (badge turns red) if any dependency has a known advisory.
+# Covers the npm package (root) and both Python projects (python/, server/).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "package.json"
+      - "python/pyproject.toml"
+      - "server/pyproject.toml"
+      - ".github/workflows/audit.yml"
+  pull_request:
+    paths:
+      - "package.json"
+      - "python/pyproject.toml"
+      - "server/pyproject.toml"
+      - ".github/workflows/audit.yml"
+  schedule:
+    - cron: "0 6 * * 1"   # weekly, Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Generate lockfile (no install) and audit
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          npm audit --audit-level=low
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [python, server]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      - name: Install ${{ matrix.dir }} project
+        run: pip install -e ./${{ matrix.dir }}
+      - name: Audit installed environment
+        run: pip-audit
