@@ -11,6 +11,10 @@
        back to the content pages. scripts/build.mjs carries this through verbatim
        into the served static/index.html shell. -->
   <meta name="robots" content="noindex,follow" />
+  <!-- Self-canonical to the clean /dashboards/ URL so the ?open=<example> query
+       variants consolidate here (clears Search Console "Duplicate without
+       user-selected canonical"). scripts/build.mjs carries this into static/index.html. -->
+  <link rel="canonical" href="https://www.canvasxpress.org/dashboards/" />
   <link rel="icon" href="/favicon.png" />
   <title>CanvasXpress Dashboards — no-code builder</title>
 
