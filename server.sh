@@ -9,7 +9,10 @@
 #   ./server.sh status     # is it running?
 #   ./server.sh logs       # follow the log (Ctrl-C to detach)
 #
-# Config via env: CXD_HOST (default 127.0.0.1), CXD_PORT (default 8000),
+# Config via env: CXD_HOST (default 127.0.0.1), CXD_PORT (default 8200 — the
+# reserved dev/demo port, so http://localhost:8200/dashboards/ mirrors prod; the
+# self-hostable production server (python -m cxd_server) is a separate path and
+# still defaults to 8000),
 # CXD_PYTHON (a Python with the `web` extra; auto-detected otherwise),
 # CXD_LLM_API_KEY / CXD_LLM_MODEL (enables the Chat NL builder).
 # A gitignored .env file next to this script is loaded automatically, so
@@ -26,7 +29,7 @@ RUN_DIR="$ROOT/examples/.cxd-demo"
 PID_FILE="$RUN_DIR/server.pid"
 LOG_FILE="$RUN_DIR/server.log"
 HOST="${CXD_HOST:-127.0.0.1}"
-PORT="${CXD_PORT:-8000}"
+PORT="${CXD_PORT:-8200}"
 URL="http://$HOST:$PORT/"
 
 mkdir -p "$RUN_DIR"
