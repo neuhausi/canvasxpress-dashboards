@@ -44,7 +44,7 @@ test('stackedTemplate stacks panels one-wide in reading order, keeping heights',
   ];
   var tpl = stackedTemplate(items, 130, 12);
   assert.equal(tpl.columns, 'minmax(0, 1fr)');
-  assert.equal(tpl.rows, 'repeat(8, 130px)');
+  assert.equal(tpl.rows, 'repeat(8, minmax(130px, auto))');
   assert.equal(tpl.gap, '12px');
   assert.equal(tpl.maxRow, 8);
   // Reading order: a (y0 x0), b (y0 x6), c (y3) — each full-width, own height.
@@ -55,7 +55,7 @@ test('stackedTemplate stacks panels one-wide in reading order, keeping heights',
 
 test('stackedTemplate tolerates an empty item set', function () {
   var tpl = stackedTemplate([], 100, 10);
-  assert.equal(tpl.rows, 'repeat(1, 100px)');
+  assert.equal(tpl.rows, 'repeat(1, minmax(100px, auto))');
   assert.equal(tpl.maxRow, 1);
   assert.deepEqual(tpl.areaByPanel, {});
 });

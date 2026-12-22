@@ -53,8 +53,8 @@ export function cellArea(item) {
 
 /**
  * Single-column (stacked) layout for narrow screens: panels in reading order
- * (by `y`, then `x`), each full-width and keeping its own height (`h` unit
- * rows), so a phone shows the dashboard top-to-bottom instead of crushing
+ * (by `y`, then `x`), each full-width and at least its own height (`h` unit
+ * rows, which grow to fit taller content), so a phone shows the dashboard top-to-bottom instead of crushing
  * `cols` tracks into the viewport.
  * @param {object[]} items - Layout items (`{panel, x, y, w, h}`).
  * @param {number} rowHeight - Height of one unit row (px).
@@ -76,7 +76,10 @@ export function stackedTemplate(items, rowHeight, gap) {
   });
   return {
     columns: 'minmax(0, 1fr)',
-    rows: 'repeat(' + Math.max(row, 1) + ', ' + rowHeight + 'px)',
+    // Rows are at least `rowHeight` but grow with their content: at phone width a
+    // text cell wraps onto more lines and a chart panel has a minimum height, and
+    // a fixed track would let either one spill over the cells below it.
+    rows: 'repeat(' + Math.max(row, 1) + ', minmax(' + rowHeight + 'px, auto))',
     gap: (gap || 0) + 'px',
     maxRow: Math.max(row, 1),
     areaByPanel: areaByPanel

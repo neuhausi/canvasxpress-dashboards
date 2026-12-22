@@ -825,13 +825,17 @@ var dashboardCss = [
   /* At a narrow canvas width the grid stacks (stackBelow + .cxd-stacked) and the
      filters-bar controls / toolbar buttons grow to a >=44px touch target (panel
      titles and .cxb-props are already 44px). The bar wraps instead of
-     overflowing, and each stacked panel keeps a usable min-height. */
+     overflowing, and each stacked panel keeps a usable min-height (text and
+     control cells keep their natural height). */
   '@media (max-width: 640px) {',
   '  .cxd-filters-bar select, .cxd-filters-bar button,',
   '  .cxd-filters-bar input:not(:where([type=checkbox], [type=radio])) { min-height: 44px; }',
   '  .cxd-filters-bar { flex-wrap: wrap; max-width: 100%; }',
-  '  .cxd-dashboard.cxd-stacked .cxd-panel { min-height: 260px; }',
-  '}'
+  '  .cxd-dashboard.cxd-stacked .cxd-panel:not(.cxd-text-cell, .cxd-annctl-cell) { min-height: 260px; }',
+  '}',
+  /* The builder pauses move/resize in the one-column view, so hide their handles. */
+  '.cxd-stacked .cxb-resize, .cxd-stacked .cxb-grip { display: none; }',
+  '.cxd-stacked .cxd-panel-title { cursor: default; }'
 ].join('\n');
 
 /**
@@ -5629,8 +5633,8 @@ function cellArea(item) {
 
 /**
  * Single-column (stacked) layout for narrow screens: panels in reading order
- * (by `y`, then `x`), each full-width and keeping its own height (`h` unit
- * rows), so a phone shows the dashboard top-to-bottom instead of crushing
+ * (by `y`, then `x`), each full-width and at least its own height (`h` unit
+ * rows, which grow to fit taller content), so a phone shows the dashboard top-to-bottom instead of crushing
  * `cols` tracks into the viewport.
  * @param {object[]} items - Layout items (`{panel, x, y, w, h}`).
  * @param {number} rowHeight - Height of one unit row (px).
@@ -5652,7 +5656,10 @@ function stackedTemplate(items, rowHeight, gap) {
   });
   return {
     columns: 'minmax(0, 1fr)',
-    rows: 'repeat(' + Math.max(row, 1) + ', ' + rowHeight + 'px)',
+    // Rows are at least `rowHeight` but grow with their content: at phone width a
+    // text cell wraps onto more lines and a chart panel has a minimum height, and
+    // a fixed track would let either one spill over the cells below it.
+    rows: 'repeat(' + Math.max(row, 1) + ', minmax(' + rowHeight + 'px, auto))',
     gap: (gap || 0) + 'px',
     maxRow: Math.max(row, 1),
     areaByPanel: areaByPanel
@@ -7735,6 +7742,14 @@ function renderDashboard(spec, target, options) {
   // reflows. The builder disables this and re-renders panels itself on resize,
   // which places the graph correctly where setDimensions currently offsets it.
   var autoResize = options.observeResize !== false;
+  // Narrow-screen stacking normally rides on autoResize. A host that sizes its own
+  // graphs (the builder: observeResize:false) drives it with stackWhen instead: a
+  // function that decides the mode by itself, whatever the container width. The
+  // builder and the app stack on a phone / portrait-tablet WINDOW, so a narrow
+  // canvas beside a wide side panel on a desktop keeps its editable grid, and a
+  // tablet never shows a 12-column grid squeezed until its controls wrap.
+  var stackWhen = typeof options.stackWhen === 'function' ? options.stackWhen : null;
+  var stackEnabled = autoResize || !!stackWhen;
 
   // Build the grid scaffold.
   injectStyles(container.ownerDocument || document);
@@ -7750,8 +7765,8 @@ function renderDashboard(spec, target, options) {
   var gap = (spec.layout && spec.layout.gap != null) ? spec.layout.gap : 12;
   // Narrow-screen fallback: below this container width (px) the grid stacks to
   // one full-width column in reading order. spec.layout.stackBelow overrides;
-  // false (or 0) disables. The builder disables it too (observeResize:false) —
-  // it edits the real grid coordinates.
+  // false (or 0) disables. The builder stacks too (stackWhen) and pauses
+  // drag/resize while stacked, since those edit the real grid coordinates.
   var stackBelow = (spec.layout && spec.layout.stackBelow != null)
     ? spec.layout.stackBelow : 640;
   var stackedNow = false;
@@ -8854,13 +8869,15 @@ function renderDashboard(spec, target, options) {
   function updateStacking() {
     if (!stackBelow) return;
     var width = container.clientWidth;
-    var narrow = width > 0 && width < stackBelow;
+    var narrow = width > 0 && (stackWhen ? (!!stackWhen() || (autoResize && width < stackBelow))
+      : width < stackBelow);
     if (narrow === stackedNow) return;
     stackedNow = narrow;
     // Expose the stacked (narrow) state to CSS so mobile rules (min panel height,
     // collapsed chrome) can target it (mobile-experience-plan P3).
     if (container && container.classList) container.classList.toggle('cxd-stacked', narrow);
     refreshTemplate();
+    if (typeof options.onStackChange === 'function') options.onStackChange(narrow);
   }
 
   /**
@@ -10323,14 +10340,17 @@ function renderDashboard(spec, target, options) {
     return null;
   }
 
+  // Decide the mode BEFORE the panels render, so each graph is created at its
+  // stacked cell size (a host without resize observers would otherwise keep the
+  // size of the grid cell it was first placed in).
+  if (stackEnabled && stackBelow) updateStacking();
+
   items.forEach(function (item) {
     pending.push(renderPanelItem(item, spec.panels[item.panel]));
   });
 
-  // Stack immediately when the dashboard mounts on a narrow screen, then track
-  // the container width (rotation, window resize, a sidebar opening). Gated on
-  // autoResize so the builder (which manages its own grid) is never stacked.
-  if (autoResize && stackBelow) {
+  // Then track the container width (rotation, window resize, a sidebar opening).
+  if (stackEnabled && stackBelow) {
     updateStacking();
     if (typeof ResizeObserver !== 'undefined') {
       var stackObserver = new ResizeObserver(function () { updateStacking(); });
@@ -18946,6 +18966,9 @@ function createBuilder(target, options) {
     // use (no editing-only canvasInset) so what you build is what a client
     // sees. Only a spec-level canvasInset (Settings) applies, as everywhere.
     var opts = { CanvasXpress: CX, validate: false, baseUrl: baseUrl, observeResize: false,
+      // On a phone or portrait-tablet window, stack to one column exactly as the
+      // viewer does, and refit the graphs when the mode flips (rotation, resize).
+      stackWhen: isNarrowWindow, onStackChange: onStageResize,
       functionsRuntime: options.functionsRuntime };
     // Live (streaming) sources: the host's session hook and, for tests / non-browser
     // hosts, the EventSource and frame scheduler — passed through unchanged.
@@ -20985,6 +21008,7 @@ function createBuilder(target, options) {
   function startDrag(ev, panelId, cols, rowHeight, gap) {
     stop(ev);
     selectPanel(panelId);
+    if (isStacked()) return;   // one-column view: grid coordinates are not on screen
     var rect0 = gridEl && gridEl.getBoundingClientRect();
     var item0 = itemFor(panelId);
     if (!rect0 || !item0) return;
@@ -21062,6 +21086,7 @@ function createBuilder(target, options) {
   function startResize(ev, panelId, cols, rowHeight, gap) {
     stop(ev);
     selectPanel(panelId);
+    if (isStacked()) return;
     var cell = cellEls[panelId];
     var item0 = itemFor(panelId);
     if (!cell || !item0) return;
@@ -21094,6 +21119,28 @@ function createBuilder(target, options) {
    * @returns {void}
    * @private
    */
+  /**
+   * Whether the dashboard is in the narrow-screen one-column view (the renderer
+   * marks its container `.cxd-stacked`). Moving and resizing panels is paused
+   * there: both edit grid coordinates that are not what is on screen.
+   * @returns {boolean} True while stacked.
+   * @private
+   */
+  function isStacked() {
+    return !!(gridEl && gridEl.closest && gridEl.closest('.cxd-stacked'));
+  }
+
+  /**
+   * Whether the window is a phone or a tablet in portrait — the only case where
+   * the builder gives up its editable grid for the stacked view.
+   * @returns {boolean} True at 900px wide or less.
+   * @private
+   */
+  function isNarrowWindow() {
+    return typeof window !== 'undefined' && !!window.matchMedia &&
+      window.matchMedia('(max-width: 900px)').matches;
+  }
+
   function onStageResize() {
     if (stageFitTimer) clearTimeout(stageFitTimer);
     stageFitTimer = setTimeout(fitStaleGraphs, 200);
@@ -21154,6 +21201,7 @@ function createBuilder(target, options) {
     var cell = cellEls[panelId];
     var item = itemFor(panelId);
     if (!cell || !item) return;
+    if (isStacked()) return;   // the renderer owns placement in the one-column view
     var area = cellArea(item);
     cell.style.gridColumn = area.column;
     cell.style.gridRow = area.row;

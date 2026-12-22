@@ -811,13 +811,17 @@ export var dashboardCss = [
   /* At a narrow canvas width the grid stacks (stackBelow + .cxd-stacked) and the
      filters-bar controls / toolbar buttons grow to a >=44px touch target (panel
      titles and .cxb-props are already 44px). The bar wraps instead of
-     overflowing, and each stacked panel keeps a usable min-height. */
+     overflowing, and each stacked panel keeps a usable min-height (text and
+     control cells keep their natural height). */
   '@media (max-width: 640px) {',
   '  .cxd-filters-bar select, .cxd-filters-bar button,',
   '  .cxd-filters-bar input:not(:where([type=checkbox], [type=radio])) { min-height: 44px; }',
   '  .cxd-filters-bar { flex-wrap: wrap; max-width: 100%; }',
-  '  .cxd-dashboard.cxd-stacked .cxd-panel { min-height: 260px; }',
-  '}'
+  '  .cxd-dashboard.cxd-stacked .cxd-panel:not(.cxd-text-cell, .cxd-annctl-cell) { min-height: 260px; }',
+  '}',
+  /* The builder pauses move/resize in the one-column view, so hide their handles. */
+  '.cxd-stacked .cxb-resize, .cxd-stacked .cxb-grip { display: none; }',
+  '.cxd-stacked .cxd-panel-title { cursor: default; }'
 ].join('\n');
 
 /**

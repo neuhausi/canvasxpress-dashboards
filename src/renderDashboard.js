@@ -109,6 +109,14 @@ export function renderDashboard(spec, target, options) {
   // reflows. The builder disables this and re-renders panels itself on resize,
   // which places the graph correctly where setDimensions currently offsets it.
   var autoResize = options.observeResize !== false;
+  // Narrow-screen stacking normally rides on autoResize. A host that sizes its own
+  // graphs (the builder: observeResize:false) drives it with stackWhen instead: a
+  // function that decides the mode by itself, whatever the container width. The
+  // builder and the app stack on a phone / portrait-tablet WINDOW, so a narrow
+  // canvas beside a wide side panel on a desktop keeps its editable grid, and a
+  // tablet never shows a 12-column grid squeezed until its controls wrap.
+  var stackWhen = typeof options.stackWhen === 'function' ? options.stackWhen : null;
+  var stackEnabled = autoResize || !!stackWhen;
 
   // Build the grid scaffold.
   injectStyles(container.ownerDocument || document);
@@ -124,8 +132,8 @@ export function renderDashboard(spec, target, options) {
   var gap = (spec.layout && spec.layout.gap != null) ? spec.layout.gap : 12;
   // Narrow-screen fallback: below this container width (px) the grid stacks to
   // one full-width column in reading order. spec.layout.stackBelow overrides;
-  // false (or 0) disables. The builder disables it too (observeResize:false) —
-  // it edits the real grid coordinates.
+  // false (or 0) disables. The builder stacks too (stackWhen) and pauses
+  // drag/resize while stacked, since those edit the real grid coordinates.
   var stackBelow = (spec.layout && spec.layout.stackBelow != null)
     ? spec.layout.stackBelow : 640;
   var stackedNow = false;
@@ -1228,13 +1236,15 @@ export function renderDashboard(spec, target, options) {
   function updateStacking() {
     if (!stackBelow) return;
     var width = container.clientWidth;
-    var narrow = width > 0 && width < stackBelow;
+    var narrow = width > 0 && (stackWhen ? (!!stackWhen() || (autoResize && width < stackBelow))
+      : width < stackBelow);
     if (narrow === stackedNow) return;
     stackedNow = narrow;
     // Expose the stacked (narrow) state to CSS so mobile rules (min panel height,
     // collapsed chrome) can target it (mobile-experience-plan P3).
     if (container && container.classList) container.classList.toggle('cxd-stacked', narrow);
     refreshTemplate();
+    if (typeof options.onStackChange === 'function') options.onStackChange(narrow);
   }
 
   /**
@@ -2697,14 +2707,17 @@ export function renderDashboard(spec, target, options) {
     return null;
   }
 
+  // Decide the mode BEFORE the panels render, so each graph is created at its
+  // stacked cell size (a host without resize observers would otherwise keep the
+  // size of the grid cell it was first placed in).
+  if (stackEnabled && stackBelow) updateStacking();
+
   items.forEach(function (item) {
     pending.push(renderPanelItem(item, spec.panels[item.panel]));
   });
 
-  // Stack immediately when the dashboard mounts on a narrow screen, then track
-  // the container width (rotation, window resize, a sidebar opening). Gated on
-  // autoResize so the builder (which manages its own grid) is never stacked.
-  if (autoResize && stackBelow) {
+  // Then track the container width (rotation, window resize, a sidebar opening).
+  if (stackEnabled && stackBelow) {
     updateStacking();
     if (typeof ResizeObserver !== 'undefined') {
       var stackObserver = new ResizeObserver(function () { updateStacking(); });

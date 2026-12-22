@@ -1820,6 +1820,9 @@ export function createBuilder(target, options) {
     // use (no editing-only canvasInset) so what you build is what a client
     // sees. Only a spec-level canvasInset (Settings) applies, as everywhere.
     var opts = { CanvasXpress: CX, validate: false, baseUrl: baseUrl, observeResize: false,
+      // On a phone or portrait-tablet window, stack to one column exactly as the
+      // viewer does, and refit the graphs when the mode flips (rotation, resize).
+      stackWhen: isNarrowWindow, onStackChange: onStageResize,
       functionsRuntime: options.functionsRuntime };
     // Live (streaming) sources: the host's session hook and, for tests / non-browser
     // hosts, the EventSource and frame scheduler — passed through unchanged.
@@ -3859,6 +3862,7 @@ export function createBuilder(target, options) {
   function startDrag(ev, panelId, cols, rowHeight, gap) {
     stop(ev);
     selectPanel(panelId);
+    if (isStacked()) return;   // one-column view: grid coordinates are not on screen
     var rect0 = gridEl && gridEl.getBoundingClientRect();
     var item0 = itemFor(panelId);
     if (!rect0 || !item0) return;
@@ -3936,6 +3940,7 @@ export function createBuilder(target, options) {
   function startResize(ev, panelId, cols, rowHeight, gap) {
     stop(ev);
     selectPanel(panelId);
+    if (isStacked()) return;
     var cell = cellEls[panelId];
     var item0 = itemFor(panelId);
     if (!cell || !item0) return;
@@ -3968,6 +3973,28 @@ export function createBuilder(target, options) {
    * @returns {void}
    * @private
    */
+  /**
+   * Whether the dashboard is in the narrow-screen one-column view (the renderer
+   * marks its container `.cxd-stacked`). Moving and resizing panels is paused
+   * there: both edit grid coordinates that are not what is on screen.
+   * @returns {boolean} True while stacked.
+   * @private
+   */
+  function isStacked() {
+    return !!(gridEl && gridEl.closest && gridEl.closest('.cxd-stacked'));
+  }
+
+  /**
+   * Whether the window is a phone or a tablet in portrait — the only case where
+   * the builder gives up its editable grid for the stacked view.
+   * @returns {boolean} True at 900px wide or less.
+   * @private
+   */
+  function isNarrowWindow() {
+    return typeof window !== 'undefined' && !!window.matchMedia &&
+      window.matchMedia('(max-width: 900px)').matches;
+  }
+
   function onStageResize() {
     if (stageFitTimer) clearTimeout(stageFitTimer);
     stageFitTimer = setTimeout(fitStaleGraphs, 200);
@@ -4028,6 +4055,7 @@ export function createBuilder(target, options) {
     var cell = cellEls[panelId];
     var item = itemFor(panelId);
     if (!cell || !item) return;
+    if (isStacked()) return;   // the renderer owns placement in the one-column view
     var area = cellArea(item);
     cell.style.gridColumn = area.column;
     cell.style.gridRow = area.row;

@@ -65,8 +65,21 @@
     .nav-item.active { background: var(--cx-ui-accent-tint-subtle); color: var(--cx-ui-accent-strong); font-weight: 600; }
     .rail-foot { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 10px 8px;
       border-top: 1px solid var(--rail-border); color: var(--muted); font-size:16px; }
+    .rail-foot #rail-auth { font-size: 14px; }
     .rail-foot .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--cx-ui-accent-strong);
       color: var(--cx-ui-on-accent); display: flex; align-items: center; justify-content: center; font-size:14px; font-weight: 700; }
+    /* Phones and tablets (up to an iPad in landscape): the rail collapses to icons
+       only (labels are bare text nodes, so they are hidden with font-size:0 and the
+       icon keeps its own size). */
+    @media (max-width: 1024px) {
+      .rail { flex-basis: 60px; width: 60px; padding: 12px 6px; }
+      .brand { justify-content: center; padding: 6px 0 14px; }
+      .brand span { display: none; }
+      .nav-item { justify-content: center; gap: 0; padding: 10px 0; font-size: 0; }
+      .rail-foot { flex-direction: column; gap: 6px; padding: 10px 0; }
+      .rail-foot #rail-user { display: none; }
+      .rail-foot #rail-auth { font-size: 11px; text-align: center; }
+    }
 
     /* Main content */
     .content { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
@@ -265,6 +278,44 @@
     .cxd-dash-view .cxd-dash-col { min-height: 0; }
     .cxd-dash-view #dash-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .cxd-dash-view #dash-preview { min-height: 0; overflow: auto; }
+    /* Side-panel layouts (Builder assistant, Dashboards list, Data column). These
+       live here, not inline, so the small-screen rules below can override them. */
+    #builder-row { display: flex; gap: 12px; align-items: flex-start; min-height: 70vh; }
+    #chat-panel, #data-left-col { flex: 0 0 var(--cxd-left-w); position: sticky; top: 8px;
+      height: calc(100vh - 150px); min-height: 560px; }
+    #chat-panel { overflow: hidden; }
+    #data-left-col { overflow-y: auto; }
+    #builder-host { flex: 1; min-width: 0; }
+    .cxd-dash-view .cxd-dash-col { flex: 0 0 var(--cxd-left-w); width: var(--cxd-left-w); }
+    /* Phones and tablets: every side-panel view becomes one column — the panel first
+       at its natural height, then the canvas / preview under it at full width
+       (beside a side panel an iPad leaves the canvas only ~320px). */
+    @media (max-width: 1024px) {
+      #builder-row, .data-view, .settings { flex-direction: column; align-items: stretch; }
+      /* A wrapping column would size the form to its widest line instead of the screen. */
+      .settings { flex-wrap: nowrap; }
+      #builder-row > .cxd-left-resizer, .data-view > .cxd-left-resizer, .settings > .cxd-left-resizer,
+      #chat-splitter, #data-splitter { display: none; }
+      /* Builder: the chat box and Send stay reachable; the dashboard follows them. */
+      #chat-panel, #data-left-col { flex: none; position: static; height: auto; min-height: 0; overflow: visible; }
+      #builder-host { flex: none; min-height: 320px; }
+      /* Dashboards: the list is capped and scrolls; the preview follows. */
+      .cxd-dash-view { height: auto; min-height: 0; }
+      .cxd-dash-view .cxd-dash-col { flex: none; width: auto; }
+      .cxd-dash-view #dash-list { flex: none; max-height: 45vh; }
+      .cxd-dash-view #dash-preview { min-height: 320px; overflow: visible; }
+      .data-view > .data-preview, .settings > .settings-preview { min-width: 0; }
+      /* Settings: the form takes the full width, the preview follows. */
+      .settings > .settings-form { flex: none; }
+      /* Admin panes reuse .settings with fixed-basis forms that already wrap. */
+      [data-pane] .settings { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+      .toolbar-host .cta { padding: 6px 12px; font-size: 14px; }
+      /* Schedules: the email row wraps and its field never exceeds the screen. */
+      #sched-status label { flex-wrap: wrap; }
+      #sched-status .cxd-control { max-width: 100%; }
+    }
+    /* Page toolbars: let the action buttons wrap instead of widening the page. */
+    @media (max-width: 1024px) { .toolbar-host > div { flex-wrap: wrap; } }
 
     /* Dark: <html data-cx-ui-theme="auto"> (follows the OS) swaps the --cx-ui-* roles these read; a
        dashboard sets its own theme on its container, and builder modals copy it. */
@@ -437,7 +488,7 @@
       <div class="rail-foot" id="rail-foot">
         <span class="avatar" id="rail-avatar">?</span>
         <span id="rail-user" style="flex:1">Signed out</span>
-        <a id="rail-auth" href="#" style="font-size:14px;color:var(--muted);text-decoration:none">Sign in</a>
+        <a id="rail-auth" href="#" style="color:var(--muted);text-decoration:none">Sign in</a>
       </div>
     </aside>
 
@@ -547,6 +598,8 @@
       leftWidthChanged();
     });
     var currentBuilder = null;
+    // Phone or portrait tablet: dashboards show as one column (see stackWhen).
+    function narrowWindow() { return window.matchMedia('(max-width: 900px)').matches; }
     var currentPreview = null;
     var previewCollab = null;       // [comments, ask] handles for the inline View pane
 
@@ -576,6 +629,24 @@
       if (at) at.style.left = (left + 150) + 'px';
       if (ap) ap.style.left = left + 'px';
       positionExportPill(left);
+      // A phone has no room for the fixed offsets: lay the pills out by their
+      // measured widths instead, so they sit side by side without overlapping.
+      var exportPill = document.getElementById('dash-export-bundle');
+      if (exportPill && window.innerWidth > 700) exportPill.textContent = '⬇ Export bundle';
+      if (window.innerWidth <= 700) {
+        var eb = exportPill;
+        if (eb && eb.style.display === 'none') eb = null;
+        if (eb) eb.textContent = '⬇ Export';   // short label; the title keeps the detail
+        var pills = [ct, at, eb].filter(Boolean);
+        var widths = pills.map(function (pillEl) { return Math.ceil(pillEl.getBoundingClientRect().width); });
+        var total = widths.reduce(function (sum, wd) { return sum + wd; }, 0) + 6 * Math.max(0, pills.length - 1);
+        // Start at the pane edge, or further left when the row would not fit.
+        var x = Math.max(8, Math.min(left, window.innerWidth - total - 8));
+        pills.forEach(function (pillEl, i) {
+          pillEl.style.left = x + 'px';
+          x += widths[i] + 6;
+        });
+      }
     }
 
     // Sit the "Export bundle" pill in the same bottom strip, to the right of the
@@ -590,7 +661,9 @@
       var hasComments = !!document.querySelector('.cxd-comments-toggle');
       var hasAsk = !!document.querySelector('.cxd-ask-toggle');
       var offset = hasAsk ? 300 : (hasComments ? 150 : 0);
-      eb.style.left = (left + offset) + 'px';
+      // Never past the right edge (a phone is narrower than the fixed offsets).
+      var maxLeft = window.innerWidth - (eb.offsetWidth || 120) - 8;
+      eb.style.left = Math.max(8, Math.min(left + offset, maxLeft)) + 'px';
     }
     window.addEventListener('resize', function () { positionExportPill(); });
     window.addEventListener('resize', function () { placeCollabPills(); });
@@ -778,14 +851,14 @@
       // the rest. Chat authors/revises the spec, the builder shows it live —
       // both edit the SAME working spec.
       viewEl.innerHTML =
-        '<div style="display:flex;gap:12px;align-items:flex-start;min-height:70vh">' +
+        '<div id="builder-row">' +
           // The assistant column pins to the viewport (sticky + 100vh-based
           // height): even when the dashboard canvas is much taller than the
           // window, the help / datasets / chat sections stay on screen and
           // scroll internally instead of running off the page.
           // Outer panel + one card per section, matching the Dashboards and
           // Settings left panels.
-          '<div id="chat-panel" style="flex:0 0 var(--cxd-left-w);box-sizing:border-box;position:sticky;top:8px;height:calc(100vh - 150px);min-height:560px;display:flex;flex-direction:column;gap:10px;border:1px solid var(--rail-border);border-radius:var(--cx-radius-lg);background:var(--rail-bg);padding:10px;overflow:hidden">' +
+          '<div id="chat-panel" style="box-sizing:border-box;display:flex;flex-direction:column;gap:10px;border:1px solid var(--rail-border);border-radius:var(--cx-radius-lg);background:var(--rail-bg);padding:10px">' +
             '<div class="data-dropzone" style="flex:none;margin:0;padding:12px 12px;text-align:left;border-style:solid;background:var(--rail-bg);border:1px solid var(--cx-ui-border);border-radius:var(--cx-radius-lg);border-style:solid">' +
               '<div style="font-weight:600;font-size:16px;margin-bottom:6px">💬 Assistant</div>' +
               '<strong>How it works:</strong> tick the datasets to use, then describe the ' +
@@ -807,7 +880,7 @@
             '</div>' +
           '</div>' +
           '<div class="cxd-left-resizer" title="Drag to resize the side panel (every page follows) · double-click to reset" role="separator" aria-orientation="vertical"></div>' +
-          '<div id="builder-host" style="flex:1;min-width:0;border:1px solid var(--rail-border);border-radius:var(--cx-radius-lg);padding:0 12px 12px;background:var(--rail-bg)"></div>' +
+          '<div id="builder-host" style="border:1px solid var(--rail-border);border-radius:var(--cx-radius-lg);padding:0 12px 12px;background:var(--rail-bg)"></div>' +
         '</div>';
       currentBuilder = CXD.createBuilder(document.getElementById('builder-host'), {
         toolbar: toolbarEl,
@@ -915,7 +988,7 @@
         '<div class="data-view">' +
           // Pinned to the viewport like the Builder's Assistant column: the
           // column never grows past the window; each card scrolls internally.
-          '<div id="data-left-col" style="flex:0 0 var(--cxd-left-w);min-width:0;display:flex;flex-direction:column;position:sticky;top:8px;height:calc(100vh - 150px);min-height:560px;overflow-y:auto">' +
+          '<div id="data-left-col" style="min-width:0;display:flex;flex-direction:column">' +
             '<div class="data-dropzone" id="data-dropzone" style="margin:0 0 12px">' +
               '<span class="dz-icon">📥</span>' +
               '<strong>Drop files here</strong> to upload a dataset:<br>' +
@@ -4498,7 +4571,7 @@
         if (h && h.destroy) { try { h.destroy(); } catch (e) {} }
         var host = document.getElementById('s-preview');
         if (!host) return null;   // user navigated away mid-chain
-        return CXD.renderDashboard(currentSpec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession });
+        return CXD.renderDashboard(currentSpec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession, stackWhen: narrowWindow });
       });
     }
 
@@ -4781,7 +4854,7 @@
         '</div>';
       viewEl.innerHTML =
         '<div class="data-view cxd-dash-view">' +
-          '<div class="cxd-dash-col" style="flex:0 0 var(--cxd-left-w);width:var(--cxd-left-w);box-sizing:border-box;display:flex;flex-direction:column">' +
+          '<div class="cxd-dash-col" style="box-sizing:border-box;display:flex;flex-direction:column">' +
             '<div class="cxb-dash-search-wrap">' +
               '<input id="dash-search" type="search" placeholder="Search dashboards…"/>' +
               '<button type="button" id="dash-filter-btn" title="Filter by what a dashboard uses" aria-label="Filter by what a dashboard uses" aria-haspopup="true" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12l-4.5 5.5V13l-3-1.5V8.5z"/></svg><span id="dash-filter-badge"></span></button>' +
@@ -5273,7 +5346,7 @@
         var host = document.getElementById('dash-host');
         if (!host) return null;
         host.innerHTML = '';
-        return CXD.renderDashboard(spec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession });
+        return CXD.renderDashboard(spec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession, stackWhen: narrowWindow });
       });
     }
 
@@ -5297,7 +5370,7 @@
           var host = document.getElementById('dash-host');
           if (!host) return null;
           host.innerHTML = '';
-          return CXD.renderDashboard(spec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession });
+          return CXD.renderDashboard(spec, host, { CanvasXpress: window.CanvasXpress, baseUrl: API_BASE, functionsRuntime: FUNCTIONS_RUNTIME, prepareLive: ensureConnectorsSession, stackWhen: narrowWindow });
         }).then(function (h) {
           mountPreviewCollab(spec, summary);
           // Wire the inline "Export bundle" pill to this live handle (no popup /
@@ -5310,7 +5383,7 @@
               Promise.resolve(CXD.exportReproducibleBundle(h, { baseUrl: API_BASE, filename: (spec.id || 'dashboard') + '-bundle.zip' }))
                 .then(function () { btn.disabled = false; }, function (e) { btn.disabled = false; alert('Export failed: ' + (e && e.message || e)); });
             };
-            setTimeout(function () { positionExportPill(); }, 0);
+            setTimeout(function () { positionExportPill(); placeCollabPills(); }, 0);
           } else if (btn) {
             btn.style.display = 'none';
           }
