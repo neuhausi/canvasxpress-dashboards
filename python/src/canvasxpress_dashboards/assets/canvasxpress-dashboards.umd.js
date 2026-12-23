@@ -279,6 +279,15 @@ var dashboardCss = [
   '  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
   '.cxd-text { width: 100%; height: 100%; padding: 5px 12px; overflow: auto;',
   '  font: 16px/1.35 var(--cxd-font); color: var(--cxd-title); white-space: pre-wrap; word-break: break-word; }',
+  // Markdown text: its own blocks carry the breaks, so line ends are not kept.
+  '.cxd-md { white-space: normal; }',
+  '.cxd-md h1, .cxd-md h2, .cxd-md h3, .cxd-md h4, .cxd-md h5, .cxd-md h6 { margin: 0 0 .3em; line-height: 1.2; font-weight: 700; }',
+  '.cxd-md h1 { font-size: 1.7em; } .cxd-md h2 { font-size: 1.45em; } .cxd-md h3 { font-size: 1.2em; }',
+  '.cxd-md h4, .cxd-md h5, .cxd-md h6 { font-size: 1em; }',
+  '.cxd-md p { margin: 0 0 .6em; } .cxd-md ul, .cxd-md ol { margin: 0 0 .6em; padding-left: 1.4em; }',
+  '.cxd-md > :last-child { margin-bottom: 0; }',
+  '.cxd-md code { font: .9em/1.3 var(--cx-font-mono); }',
+  '.cxd-md a { color: var(--cxd-link, inherit); text-decoration: underline; }',
   // Text elements are chrome-free by default (no border/background) so they sit
   // on the dashboard background; an explicit panel.bg fills the cell instead.
   '.cxd-text-cell { border: none; background: transparent; z-index: 2; }',
@@ -8030,6 +8039,101 @@ function swatchNode(key, doc) {
   return span;
 }
 
+/* ==== src/markdown.js ==== */
+/**
+ * A small Markdown renderer for text panels: headings, bold, italic, inline
+ * code, links, bullet and numbered lists, paragraphs and line breaks. The text
+ * is escaped first, so the only tags in the result are the ones made here and
+ * any HTML in the source shows as text.
+ *
+ * @module markdown
+ */
+
+var MD_HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
+var MD_ITEM = /^\s{0,3}(?:([-*+])|\d{1,3}[.)])\s+(.+)$/;
+var MD_CODE = /`([^`\n]+)`/g;
+var MD_LINK = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:|\/|#)[^\s)]*)\)/g;
+var MD_BOLD = /\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*/g;
+// A single * is emphasis only around a word ("*this*"), never in "5 * 3 * 2".
+var MD_ITALIC = /(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])/g;
+
+/**
+ * Escape text for HTML.
+ * @param {string} text - Raw text.
+ * @returns {string} Escaped text.
+ * @private
+ */
+function escapeMarkdownText(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * Render the inline marks of one line.
+ * @param {string} line - Raw text.
+ * @returns {string} HTML.
+ * @private
+ */
+function markdownInline(line) {
+  var kept = [];
+  // Code and links are set aside so the emphasis marks inside them stay literal.
+  function keep(html) { kept.push(html); return '\u0000' + (kept.length - 1) + '\u0000'; }
+  var out = escapeMarkdownText(line.replace(/\u0000/g, ''))
+    .replace(MD_CODE, function (match, code) { return keep('<code>' + code + '</code>'); })
+    .replace(MD_LINK, function (match, label, url) {
+      return keep('<a href="' + url + '" target="_blank" rel="noopener">') + label + keep('</a>');
+    })
+    .replace(MD_BOLD, '<strong>$1</strong>')
+    .replace(MD_ITALIC, '$1<em>$2</em>');
+  return out.replace(/\u0000(\d+)\u0000/g, function (match, i) { return kept[Number(i)]; });
+}
+
+/**
+ * Render Markdown text as HTML.
+ * @param {string} text - The panel's text.
+ * @returns {(string|null)} The HTML, or null when the text holds no Markdown
+ *   (it is then shown exactly as written).
+ * @public
+ */
+function renderMarkdown(text) {
+  var lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+  var out = [];
+  var paragraph = [];
+  var list = null;
+  var marked = false;
+
+  function flush() {
+    if (paragraph.length) out.push('<p>' + paragraph.join('<br>') + '</p>');
+    if (list) out.push('<' + list.tag + '>' + list.items.join('') + '</' + list.tag + '>');
+    paragraph = [];
+    list = null;
+  }
+
+  lines.forEach(function (line) {
+    var heading = MD_HEADING.exec(line);
+    var item = heading ? null : MD_ITEM.exec(line);
+    if (heading) {
+      flush();
+      marked = true;
+      out.push('<h' + heading[1].length + '>' + markdownInline(heading[2]) + '</h' + heading[1].length + '>');
+    } else if (item) {
+      var tag = item[1] ? 'ul' : 'ol';
+      if (paragraph.length || (list && list.tag !== tag)) flush();
+      marked = true;
+      list = list || { tag: tag, items: [] };
+      list.items.push('<li>' + markdownInline(item[2]) + '</li>');
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      if (list) flush();
+      var html = markdownInline(line.trim());
+      if (html !== escapeMarkdownText(line.trim())) marked = true;
+      paragraph.push(html);
+    }
+  });
+  flush();
+  return marked ? out.join('') : null;
+}
+
 /* ==== src/renderDashboard.js ==== */
 /**
  * Client renderer: turn a dashboard spec into a responsive CSS-grid of
@@ -8043,6 +8147,7 @@ function swatchNode(key, doc) {
  *
  * @module renderDashboard
  */
+
 
 
 
@@ -8226,6 +8331,9 @@ function renderDashboard(spec, target, options) {
   // read them, so changing a control re-queries the backend and live-updates
   // the panels bound to that source (see applyParamChange).
   var paramState = {};
+  // The value pickers of param controls, by panel id: `{param, show(value)}`, so
+  // each one shows its parameter's value whatever set it (see applyParamChange).
+  var paramWidgets = {};
   var paramsSpec = spec.params || {};
   for (var paramName in paramsSpec) {
     if (Object.prototype.hasOwnProperty.call(paramsSpec, paramName)) {
@@ -9164,6 +9272,9 @@ function renderDashboard(spec, target, options) {
    */
   function applyParamChange(param, value) {
     paramState[param] = value;
+    for (var id in paramWidgets) {
+      if (Object.prototype.hasOwnProperty.call(paramWidgets, id) && paramWidgets[id].param === param) paramWidgets[id].show(value);
+    }
     var done = refetchRefs(refsForParam(param));
     if (typeof options.onParamChange === 'function') {
       // `done` resolves once the affected panels hold the new data.
@@ -9443,6 +9554,7 @@ function renderDashboard(spec, target, options) {
           sizeCanvasToCell(cell, canvasInset);
           var config = mergeConfig(panel && panel.config, broadcastGroup, panel);
           applyDashboardChartStyle(config, spec);   // dashboard-wide font/theme/colors (Settings)
+          thinCrowdedDateLabels(config, prepared);
           var instance = new CX(canvasId, prepared, config, paramClickEvents(panel));
           instances.push(instance);
           if (cellByPanel[item.panel]) cellByPanel[item.panel].instance = instance;
@@ -9497,7 +9609,11 @@ function renderDashboard(spec, target, options) {
     // Prefer rich HTML (sanitized — text renders via innerHTML and shared
     // dashboards are viewed by others); fall back to plain text.
     if (panel && panel.html != null) textEl.innerHTML = sanitizeHtml(panel.html);
-    else textEl.textContent = (panel && panel.text) || '';
+    else {
+      var markdown = renderMarkdown(panel && panel.text);
+      if (markdown === null) textEl.textContent = (panel && panel.text) || '';
+      else { textEl.classList.add('cxd-md'); textEl.innerHTML = markdown; }
+    }
     if (panel && (panel.align || panel.valign)) {
       applyAlignment(cell.body, panel);
       // The text block shrinks to content height so valign can place it, but
@@ -10294,6 +10410,8 @@ function renderDashboard(spec, target, options) {
         });
         if (panel.disabled) disableControlInput(widget, paramInput, panel);
         widget.appendChild(paramInput);
+        paramInput._cxdShow(paramState[panel.param]);
+        paramWidgets[item.panel] = { param: panel.param, show: paramInput._cxdShow };
       } else {
         var entry = { annotation: panel.annotation, value: null, resetUI: null, dataRef: panel.dataRef, compartment: comp };
         controlWidgets.push(entry);
@@ -11217,7 +11335,9 @@ var ROW_POINT_GRAPHS = /^(Scatter2D|Scatter3D|ScatterBubble2D|KaplanMeier|Pie)$/
 
 /**
  * Whether a graph panel's data should be transposed before CanvasXpress sees
- * it. An explicit `panel.transpose` (true / false) wins. Otherwise a
+ * it. An explicit `panel.transpose` (true / false) wins, except a `true` that
+ * would undo data already laid out that way: a scatter-type chart whose axes
+ * all name samples (a source with `axis: "vars"`) is left alone. Otherwise a
  * scatter-type chart (Scatter2D / Scatter3D / ScatterBubble2D / KaplanMeier)
  * or a Pie whose `xAxis` / `yAxis` name only VARIABLES of the data — and no
  * sample — is transposed: those graphs take samples as axes (a Pie: one slice
@@ -11231,8 +11351,9 @@ var ROW_POINT_GRAPHS = /^(Scatter2D|Scatter3D|ScatterBubble2D|KaplanMeier|Pie)$/
  */
 function shouldTranspose(panel, data) {
   if (!panel) return false;
-  if (panel.transpose === true || panel.transpose === false) return panel.transpose;
   var config = panel.config || {};
+  if (panel.transpose === true) return !axesAreSamples(config, data);
+  if (panel.transpose === false) return false;
   if (!ROW_POINT_GRAPHS.test(config.graphType || '') || !data || !data.y) return false;
   var names = [].concat(config.xAxis || [], config.yAxis || []).filter(function (n) { return typeof n === 'string'; });
   var vars = data.y.vars || [];
@@ -11242,6 +11363,41 @@ function shouldTranspose(panel, data) {
   if (!names.length) return config.graphType === 'Pie' && vars.length === 1 && smps.length > 1;
   return names.every(function (n) { return vars.indexOf(n) !== -1; }) &&
     !names.some(function (n) { return smps.indexOf(n) !== -1; });
+}
+
+/**
+ * Whether a scatter-type chart's named axes are all samples (and no variables)
+ * of its data, which is the layout those charts draw from.
+ * @param {object} config - The panel config.
+ * @param {object} data - The panel's resolved data.
+ * @returns {boolean} True when the data needs no transpose.
+ * @private
+ */
+function axesAreSamples(config, data) {
+  if (!ROW_POINT_GRAPHS.test(config.graphType || '') || !data || !data.y) return false;
+  var names = [].concat(config.xAxis || [], config.yAxis || []).filter(function (n) { return typeof n === 'string'; });
+  var vars = data.y.vars || [];
+  var smps = data.y.smps || [];
+  return names.length > 0 && names.every(function (n) { return smps.indexOf(n) !== -1 && vars.indexOf(n) === -1; });
+}
+
+/**
+ * Let CanvasXpress pick a readable set of date labels on a chart with many
+ * samples along its axis (two centuries of years): it already skips other
+ * labels that would overlap, but draws every date. Ignored by the engine when
+ * the samples are not dates; off when the config says which labels to draw.
+ * @param {object} config - The merged config (modified).
+ * @param {object} data - The panel's prepared data.
+ * @returns {void}
+ * @private
+ */
+function thinCrowdedDateLabels(config, data) {
+  var smps = data && data.y && data.y.smps;
+  if (!/^(Line|Area|Bar)$/.test(config.graphType || '') || !smps || smps.length <= 40) return;
+  var chosen = ['smpLabelInterval', 'smpLabelIntervalAuto', 'smpLabelTimeAuto', 'smpLabelDateAuto'].some(function (key) {
+    return Object.prototype.hasOwnProperty.call(config, key);
+  });
+  if (!chosen) config.smpLabelTimeAuto = true;
 }
 
 /**
@@ -11631,6 +11787,8 @@ function isNumericColumn(rows, col) {
  * Build the input element for an annotation-filter control. `style: 'auto'`
  * picks segmented buttons for up to 4 values and a dropdown above that. Every
  * variant leads with an "All" choice that clears the selection (apply(null)).
+ * The element's `_cxdShow(value)` displays a value without applying it: null is
+ * "All", and a value that is not one of the choices leaves nothing selected.
  *
  * @param {object} panel - The control panel (reads `style`, `annotation`).
  * @param {Array} values - Unique annotation values.
@@ -11656,6 +11814,10 @@ function buildAnnotationInput(panel, values, apply) {
       apply(idx > 0 ? values[idx - 1] : null);
     });
     select._cxdResetToAll = function () { select.value = '0'; };
+    select._cxdShow = function (value) {
+      var at = shownChoice(values, value);
+      select.value = at === -1 ? '' : String(at);
+    };
     return select;
   }
 
@@ -11665,6 +11827,7 @@ function buildAnnotationInput(panel, values, apply) {
     // Radios group by name; scope it to this element so two controls bound to
     // the same annotation stay independent.
     var name = 'cxd-annctl-' + Math.random().toString(36).slice(2, 8);
+    var radios = [];
     [null].concat(values).forEach(function (value) {
       var label = document.createElement('label');
       label.className = 'cxd-annctl-radio';
@@ -11674,6 +11837,7 @@ function buildAnnotationInput(panel, values, apply) {
       input.name = name;
       if (value === null) input.checked = true;
       listen(input, 'change', function () { if (input.checked) apply(value); });
+      radios.push(input);
       var text = document.createElement('span');
       text.textContent = value === null ? 'All' : String(value);
       label.appendChild(input);
@@ -11683,6 +11847,10 @@ function buildAnnotationInput(panel, values, apply) {
     group._cxdResetToAll = function () {
       var first = group.querySelector('input');
       if (first) first.checked = true;
+    };
+    group._cxdShow = function (value) {
+      var at = shownChoice(values, value);
+      radios.forEach(function (radio, i) { radio.checked = i === at; });
     };
     return group;
   }
@@ -11709,7 +11877,25 @@ function buildAnnotationInput(panel, values, apply) {
     buttons.forEach(function (b) { b.classList.remove('cxd-annctl-on'); });
     if (buttons[0]) buttons[0].classList.add('cxd-annctl-on');   // "All" is first
   };
+  seg._cxdShow = function (value) {
+    var at = shownChoice(values, value);
+    buttons.forEach(function (b, i) { b.classList[i === at ? 'add' : 'remove']('cxd-annctl-on'); });
+  };
   return seg;
+}
+
+/**
+ * Which choice of an annotation input shows a value: 0 is the leading "All".
+ * Compared as text, since a parameter may hold 2022 where the option is "2022".
+ * @param {Array} values - The choices after "All".
+ * @param {*} value - The value (null or undefined = All).
+ * @returns {number} The choice's index, or -1 when it is not offered.
+ * @private
+ */
+function shownChoice(values, value) {
+  if (value == null) return 0;
+  var at = values.map(String).indexOf(String(value));
+  return at === -1 ? -1 : at + 1;
 }
 
 /**
@@ -22274,6 +22460,7 @@ var TRANSIENT_CONFIG_KEYS = {
   broadcastGroup: true,            // the renderer re-injects the spec's group
   llmHeader: true, resizable: true, toolbarSize: true,
   fontScaleFontFactor: true, smpTextScaleFontFactor: true,
+  smpLabelTimeAuto: true,          // the renderer sets it on crowded date axes
   customizerCloseBackgroundColor: true, dataTablePaginationSelectTextColor: true,
   // Theme-derived label/title colors: the "auto" theme reports these from
   // getConfig() as if authored, so a save folds them into every panel and they

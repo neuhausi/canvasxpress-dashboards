@@ -63,6 +63,7 @@ from .snapshot import SnapshotRenderer, SnapshotUnavailable
 from .embed import apply_brand, embed_snippets, single_panel_spec
 from .sqldashboard import open_dashboard_store
 from .store import DashboardStore
+from .spec_checks import data_issues
 from .spec_features import spec_features
 from .stores import StoreRegistry
 from .validate_spec import validate_bindings, validate_spec
@@ -212,6 +213,15 @@ with options/optionsFrom/style:"search".
   panel chrome shows the title), showLegend, xAxis/yAxis (variable names),
   smpOverlays/varOverlays. For KaplanMeier: xAxis:["<time var>"],
   yAxis:["<event var>"], colorBy:"<group annotation>".
+- Axis titles: "smpTitle" names the category or period axis (Country, Year)
+  and "xAxisTitle" the values (Life satisfaction, 0-10) of a Bar, Line, Area,
+  Boxplot or Dotplot. Never put the measure's name in "smpTitle".
+- For a scatter of a table or a join of tables, name the columns in xAxis and
+  yAxis and set neither "transpose" on the panel nor "axis" on its source: the
+  renderer lays the rows out as points itself.
+- You see column profiles, not the rows. Titles and text say what a chart
+  shows or asks; never state a finding (who leads, what rose) you have not
+  been given.
 - Scatter2D / Scatter3D / KaplanMeier axes must be NUMERIC columns — never a
   category annotation. A category against a number is a Boxplot or Dotplot
   (groupingFactors: ["<category>"]), not a scatter.
@@ -247,7 +257,17 @@ with options/optionsFrom/style:"search".
     "where" value or in pivot "values". When a dimension has a value that
     stands for everybody ("Total", "T", "All", "TOTAL") next to its
     breakdowns, a chart that is not about that breakdown must keep only that
-    value with a "where", or it double counts.
+    value with a "where", or it double counts. Do this for EVERY such
+    dimension of the table (sex, age, education, unit, frequency ...): check
+    them one by one, and never average over the values of a breakdown,
+    because its groups overlap (16-24 and 16-64).
+    A dimension of places or units can also hold TOTALS among its members
+    (EU27_2020, EA20, World, All regions). Leave them out of a ranking or
+    comparison of the members ("not_in"), and for the overall figure chart the
+    total's own row ("where" geo = EU27_2020). An average over the members is
+    unweighted and changes when members report or not: only use it when no
+    total exists, over the members alone, and title it "Mean of the countries
+    with data", never "European average".
   * "time": the period of a trend: the first groupBy column, the "orderBy",
     and the axis of a Line or Area. A "time" column is never a measure, even
     when its values are numbers (a year): never sum, average or plot it as a
@@ -256,7 +276,10 @@ with options/optionsFrom/style:"search".
     it. A key or dimension with the same name and overlapping values in two
     datasets is what links them: join or relate on it. To keep only the rows
     of one table that exist in another (the countries of a region out of a
-    world table), inner-join on that column.
+    world table), inner-join on that column. When both tables have a code
+    column (alpha-3 with Code), join on the CODE, never on the name: sources
+    spell names differently ("Netherlands" and "Netherlands, Kingdom of the"),
+    and an inner join silently drops every row that does not match.
   * "text": free text or a link; do not chart it.
   A column marked "set": true was assigned by the dataset's owner: trust it.
 - Shaping data ("pushdown"). A chart draws the rows it is given, so a source
@@ -284,7 +307,9 @@ with options/optionsFrom/style:"search".
   * A single series over time needs no pivot: "groupBy": ["<period>"] and one
     measure, "orderBy": ["<period>"].
   * Only some rows: "where" (all clauses AND-ed); "op" defaults to "=", and a
-    value may be a "$param" a control sets. "limit" with "orderBy" gives a top N.
+    value may be a "$param" a control sets. "limit" with "orderBy" gives a top N;
+    say so in the panel title ("Top 15 countries by ..."). To show every
+    member, set no "limit".
   * With a pivot, "orderBy" and "limit" apply to the pivoted rows.
   Do NOT shape a source for charts that need every record: Scatter2D,
   Boxplot, Violin, Histogram, Density, KaplanMeier, Heatmap of a matrix, or a
@@ -3557,6 +3582,18 @@ def create_dashboards_app(
             bindings = validate_bindings(spec, known_columns)
             return structural["errors"] + bindings["errors"]
 
+        # Problems the dashboard being revised already had are not the model's to
+        # fix: the user asked for something else.
+        known_issues = set(data_issues(current_spec, data_by_id)) if current_spec else set()
+
+        def drawing_issues(spec):
+            """Panels of a VALID spec that would draw nothing, or a mislabelled axis."""
+            try:
+                return [issue for issue in data_issues(spec, data_by_id) if issue not in known_issues]
+            except Exception as exc:  # noqa: BLE001 - a check must never fail the request
+                print("[llm] data check skipped: %r" % exc, flush=True)
+                return []
+
         def run_with_repair(run_turns):
             """Generate a spec, then let the model FIX its own validation errors.
 
@@ -3571,6 +3608,7 @@ def create_dashboards_app(
                 conversational reply or when repair never converged.
             """
             attempts = []
+            usable = None   # the last valid spec, kept while its data problems are repaired
             for attempt in range(_SPEC_REPAIR_ROUNDS + 1):
                 response = run_turns()
                 parsed, text = parse_reply(response)
@@ -3582,12 +3620,23 @@ def create_dashboards_app(
                     return None, reply, {"ok": True, "errors": [], "attempts": attempts}
 
                 errors = spec_errors(spec)
-                attempts.append({"attempt": attempt + 1, "errors": errors})
-                if not errors:
-                    return spec, reply, {"ok": True, "errors": [], "attempts": attempts}
+                issues = [] if errors else drawing_issues(spec)
+                attempts.append({"attempt": attempt + 1, "errors": errors, "issues": issues})
+                if not errors and (not issues or attempt == _SPEC_REPAIR_ROUNDS):
+                    # A valid spec is always returned: a panel still empty after
+                    # the last round is reported, not a reason to withhold it.
+                    return spec, reply, {"ok": True, "errors": [], "warnings": issues,
+                                         "attempts": attempts}
 
-                print("[llm] spec invalid (attempt %d/%d): %s" % (
-                    attempt + 1, _SPEC_REPAIR_ROUNDS + 1, "; ".join(errors[:4])), flush=True)
+                print("[llm] spec %s (attempt %d/%d): %s" % (
+                    "invalid" if errors else "has data problems",
+                    attempt + 1, _SPEC_REPAIR_ROUNDS + 1, "; ".join((errors or issues)[:4])), flush=True)
+                if issues:
+                    usable = (spec, reply, issues)
+                elif attempt == _SPEC_REPAIR_ROUNDS and usable:
+                    # The last correction broke a spec that was valid before it.
+                    return usable[0], usable[1], {"ok": True, "errors": [], "warnings": usable[2],
+                                                  "attempts": attempts}
 
                 if attempt == _SPEC_REPAIR_ROUNDS:
                     # Out of repair budget — hand back the errors, not a broken
@@ -3596,6 +3645,16 @@ def create_dashboards_app(
 
                 messages.append({"role": "assistant",
                                  "content": [b.model_dump() for b in response.content]})
+                if issues:
+                    messages.append({"role": "user", "content": (
+                        "The spec is valid, but run against the data it has these problems:\n- "
+                        + "\n- ".join(issues[:20])
+                        + "\n\nReturn the SAME JSON object shape again with a corrected, "
+                          "COMPLETE spec: change the filters, period, members or labels so "
+                          "each chart shows data and its title still says what it shows, or "
+                          "replace a chart the data cannot support. Leave the other panels as "
+                          "they are. Do not explain the fix.")})
+                    continue
                 messages.append({"role": "user", "content": (
                     "The spec you returned failed validation:\n- "
                     + "\n- ".join(errors[:20])

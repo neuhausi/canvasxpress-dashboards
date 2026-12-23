@@ -31,7 +31,7 @@ ROLES = ("measure", "dimension", "time", "key", "text")
 MAX_COLUMNS = 40
 MAX_VALUES = 8
 #: A column with at most this many distinct values lists all of them, so a filter can name any.
-MAX_ALL_VALUES = 20
+MAX_ALL_VALUES = 60
 _MAX_VALUE_CHARS = 40
 
 _TIME_NAME = re.compile(r"(^|[^a-z])(year|yr|date|day|week|month|quarter|period|time|timestamp)([^a-z]|$)", re.I)

@@ -5,6 +5,26 @@ Notable changes to `canvasxpress-dashboards` (the npm package) and its server
 
 ## Unreleased
 
+### Text panels, value pickers and crowded axes
+- A text panel's `text` renders as Markdown: headings, bold, italic, code, links, lists and
+  paragraphs. HTML in it shows as text, and text without Markdown is shown exactly as written.
+- A parameter's picker (dropdown, radio, buttons) shows the parameter's current value from the
+  start, and follows it when a chart click or the host page changes it. It used to say "All".
+- Line, Area and Bar charts with more than 40 dates or years along the axis label a readable
+  selection of them instead of all, unless the config sets how labels are drawn.
+- A scatter whose source already lays its rows out as points (`axis: "vars"`) is no longer flipped
+  back by `transpose: true` on the panel.
+
+### Natural-language builder
+- It joins tables on a shared code rather than on names spelled differently, filters every
+  breakdown of a table, keeps totals (EU, World) out of rankings and averages, says "Top N" when a
+  list is cut, and titles the category and value axes correctly.
+- A column's profile lists all of its values up to 60 distinct ones (was 20).
+- Before it answers, the server runs each panel's query on the stored datasets. A chart that would
+  be empty, a series with no rows, or a category axis titled with the measure goes back to the
+  builder with the reason. What is still open after the last round comes back in
+  `validation.warnings`.
+
 ### Fixes: grouped sources with gaps, and joins of grouped sources
 - A grouped source (`pushdown` with `measures`) whose measure has no value for some groups keeps
   that measure as a variable with a gap. One missing group used to turn the whole measure into an
@@ -15,7 +35,7 @@ Notable changes to `canvasxpress-dashboards` (the npm package) and its server
 
 ### Datasets: column roles
 - Every dataset column now has a **role** (`measure`, `dimension`, `time`, `key` or `text`) and a
-  small profile: its type, how many distinct values it has, a few of them (all of them up to 20),
+  small profile: its type, how many distinct values it has, a few of them (all of them up to 60),
   and its range. Roles are inferred from the column's name and values: a whole-number column named
   for a period (`Year`, `week`) is `time`, not a measure; an identifier or code is a `key`; a link
   or long text is `text`.

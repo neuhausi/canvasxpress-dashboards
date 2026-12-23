@@ -18,6 +18,7 @@ import { createDataStore, isEmptyData } from './dataStore.js';
 import { gridTemplate, cellArea, stackedTemplate } from './gridLayout.js';
 import { hasRelationships, relationGraph, translateMarks } from './marking.js';
 import { sourceAxis, sourceInputs, tableColumn, transposeCxData } from './join.js';
+import { renderMarkdown } from './markdown.js';
 import { transformData } from './transforms.js';
 import { applyFdrThreshold } from './analysisControls.js';
 import { resolveFields, rowsPassing, normalizeState, isActive, fieldKey } from './filters.js';
@@ -195,6 +196,9 @@ export function renderDashboard(spec, target, options) {
   // read them, so changing a control re-queries the backend and live-updates
   // the panels bound to that source (see applyParamChange).
   var paramState = {};
+  // The value pickers of param controls, by panel id: `{param, show(value)}`, so
+  // each one shows its parameter's value whatever set it (see applyParamChange).
+  var paramWidgets = {};
   var paramsSpec = spec.params || {};
   for (var paramName in paramsSpec) {
     if (Object.prototype.hasOwnProperty.call(paramsSpec, paramName)) {
@@ -1133,6 +1137,9 @@ export function renderDashboard(spec, target, options) {
    */
   function applyParamChange(param, value) {
     paramState[param] = value;
+    for (var id in paramWidgets) {
+      if (Object.prototype.hasOwnProperty.call(paramWidgets, id) && paramWidgets[id].param === param) paramWidgets[id].show(value);
+    }
     var done = refetchRefs(refsForParam(param));
     if (typeof options.onParamChange === 'function') {
       // `done` resolves once the affected panels hold the new data.
@@ -1412,6 +1419,7 @@ export function renderDashboard(spec, target, options) {
           sizeCanvasToCell(cell, canvasInset);
           var config = mergeConfig(panel && panel.config, broadcastGroup, panel);
           applyDashboardChartStyle(config, spec);   // dashboard-wide font/theme/colors (Settings)
+          thinCrowdedDateLabels(config, prepared);
           var instance = new CX(canvasId, prepared, config, paramClickEvents(panel));
           instances.push(instance);
           if (cellByPanel[item.panel]) cellByPanel[item.panel].instance = instance;
@@ -1466,7 +1474,11 @@ export function renderDashboard(spec, target, options) {
     // Prefer rich HTML (sanitized — text renders via innerHTML and shared
     // dashboards are viewed by others); fall back to plain text.
     if (panel && panel.html != null) textEl.innerHTML = sanitizeHtml(panel.html);
-    else textEl.textContent = (panel && panel.text) || '';
+    else {
+      var markdown = renderMarkdown(panel && panel.text);
+      if (markdown === null) textEl.textContent = (panel && panel.text) || '';
+      else { textEl.classList.add('cxd-md'); textEl.innerHTML = markdown; }
+    }
     if (panel && (panel.align || panel.valign)) {
       applyAlignment(cell.body, panel);
       // The text block shrinks to content height so valign can place it, but
@@ -2263,6 +2275,8 @@ export function renderDashboard(spec, target, options) {
         });
         if (panel.disabled) disableControlInput(widget, paramInput, panel);
         widget.appendChild(paramInput);
+        paramInput._cxdShow(paramState[panel.param]);
+        paramWidgets[item.panel] = { param: panel.param, show: paramInput._cxdShow };
       } else {
         var entry = { annotation: panel.annotation, value: null, resetUI: null, dataRef: panel.dataRef, compartment: comp };
         controlWidgets.push(entry);
@@ -3186,7 +3200,9 @@ var ROW_POINT_GRAPHS = /^(Scatter2D|Scatter3D|ScatterBubble2D|KaplanMeier|Pie)$/
 
 /**
  * Whether a graph panel's data should be transposed before CanvasXpress sees
- * it. An explicit `panel.transpose` (true / false) wins. Otherwise a
+ * it. An explicit `panel.transpose` (true / false) wins, except a `true` that
+ * would undo data already laid out that way: a scatter-type chart whose axes
+ * all name samples (a source with `axis: "vars"`) is left alone. Otherwise a
  * scatter-type chart (Scatter2D / Scatter3D / ScatterBubble2D / KaplanMeier)
  * or a Pie whose `xAxis` / `yAxis` name only VARIABLES of the data — and no
  * sample — is transposed: those graphs take samples as axes (a Pie: one slice
@@ -3200,8 +3216,9 @@ var ROW_POINT_GRAPHS = /^(Scatter2D|Scatter3D|ScatterBubble2D|KaplanMeier|Pie)$/
  */
 export function shouldTranspose(panel, data) {
   if (!panel) return false;
-  if (panel.transpose === true || panel.transpose === false) return panel.transpose;
   var config = panel.config || {};
+  if (panel.transpose === true) return !axesAreSamples(config, data);
+  if (panel.transpose === false) return false;
   if (!ROW_POINT_GRAPHS.test(config.graphType || '') || !data || !data.y) return false;
   var names = [].concat(config.xAxis || [], config.yAxis || []).filter(function (n) { return typeof n === 'string'; });
   var vars = data.y.vars || [];
@@ -3211,6 +3228,41 @@ export function shouldTranspose(panel, data) {
   if (!names.length) return config.graphType === 'Pie' && vars.length === 1 && smps.length > 1;
   return names.every(function (n) { return vars.indexOf(n) !== -1; }) &&
     !names.some(function (n) { return smps.indexOf(n) !== -1; });
+}
+
+/**
+ * Whether a scatter-type chart's named axes are all samples (and no variables)
+ * of its data, which is the layout those charts draw from.
+ * @param {object} config - The panel config.
+ * @param {object} data - The panel's resolved data.
+ * @returns {boolean} True when the data needs no transpose.
+ * @private
+ */
+function axesAreSamples(config, data) {
+  if (!ROW_POINT_GRAPHS.test(config.graphType || '') || !data || !data.y) return false;
+  var names = [].concat(config.xAxis || [], config.yAxis || []).filter(function (n) { return typeof n === 'string'; });
+  var vars = data.y.vars || [];
+  var smps = data.y.smps || [];
+  return names.length > 0 && names.every(function (n) { return smps.indexOf(n) !== -1 && vars.indexOf(n) === -1; });
+}
+
+/**
+ * Let CanvasXpress pick a readable set of date labels on a chart with many
+ * samples along its axis (two centuries of years): it already skips other
+ * labels that would overlap, but draws every date. Ignored by the engine when
+ * the samples are not dates; off when the config says which labels to draw.
+ * @param {object} config - The merged config (modified).
+ * @param {object} data - The panel's prepared data.
+ * @returns {void}
+ * @private
+ */
+function thinCrowdedDateLabels(config, data) {
+  var smps = data && data.y && data.y.smps;
+  if (!/^(Line|Area|Bar)$/.test(config.graphType || '') || !smps || smps.length <= 40) return;
+  var chosen = ['smpLabelInterval', 'smpLabelIntervalAuto', 'smpLabelTimeAuto', 'smpLabelDateAuto'].some(function (key) {
+    return Object.prototype.hasOwnProperty.call(config, key);
+  });
+  if (!chosen) config.smpLabelTimeAuto = true;
 }
 
 /**
@@ -3600,6 +3652,8 @@ function isNumericColumn(rows, col) {
  * Build the input element for an annotation-filter control. `style: 'auto'`
  * picks segmented buttons for up to 4 values and a dropdown above that. Every
  * variant leads with an "All" choice that clears the selection (apply(null)).
+ * The element's `_cxdShow(value)` displays a value without applying it: null is
+ * "All", and a value that is not one of the choices leaves nothing selected.
  *
  * @param {object} panel - The control panel (reads `style`, `annotation`).
  * @param {Array} values - Unique annotation values.
@@ -3625,6 +3679,10 @@ function buildAnnotationInput(panel, values, apply) {
       apply(idx > 0 ? values[idx - 1] : null);
     });
     select._cxdResetToAll = function () { select.value = '0'; };
+    select._cxdShow = function (value) {
+      var at = shownChoice(values, value);
+      select.value = at === -1 ? '' : String(at);
+    };
     return select;
   }
 
@@ -3634,6 +3692,7 @@ function buildAnnotationInput(panel, values, apply) {
     // Radios group by name; scope it to this element so two controls bound to
     // the same annotation stay independent.
     var name = 'cxd-annctl-' + Math.random().toString(36).slice(2, 8);
+    var radios = [];
     [null].concat(values).forEach(function (value) {
       var label = document.createElement('label');
       label.className = 'cxd-annctl-radio';
@@ -3643,6 +3702,7 @@ function buildAnnotationInput(panel, values, apply) {
       input.name = name;
       if (value === null) input.checked = true;
       listen(input, 'change', function () { if (input.checked) apply(value); });
+      radios.push(input);
       var text = document.createElement('span');
       text.textContent = value === null ? 'All' : String(value);
       label.appendChild(input);
@@ -3652,6 +3712,10 @@ function buildAnnotationInput(panel, values, apply) {
     group._cxdResetToAll = function () {
       var first = group.querySelector('input');
       if (first) first.checked = true;
+    };
+    group._cxdShow = function (value) {
+      var at = shownChoice(values, value);
+      radios.forEach(function (radio, i) { radio.checked = i === at; });
     };
     return group;
   }
@@ -3678,7 +3742,25 @@ function buildAnnotationInput(panel, values, apply) {
     buttons.forEach(function (b) { b.classList.remove('cxd-annctl-on'); });
     if (buttons[0]) buttons[0].classList.add('cxd-annctl-on');   // "All" is first
   };
+  seg._cxdShow = function (value) {
+    var at = shownChoice(values, value);
+    buttons.forEach(function (b, i) { b.classList[i === at ? 'add' : 'remove']('cxd-annctl-on'); });
+  };
   return seg;
+}
+
+/**
+ * Which choice of an annotation input shows a value: 0 is the leading "All".
+ * Compared as text, since a parameter may hold 2022 where the option is "2022".
+ * @param {Array} values - The choices after "All".
+ * @param {*} value - The value (null or undefined = All).
+ * @returns {number} The choice's index, or -1 when it is not offered.
+ * @private
+ */
+function shownChoice(values, value) {
+  if (value == null) return 0;
+  var at = values.map(String).indexOf(String(value));
+  return at === -1 ? -1 : at + 1;
 }
 
 /**

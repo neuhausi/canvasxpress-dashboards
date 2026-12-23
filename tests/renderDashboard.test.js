@@ -1593,3 +1593,79 @@ test('a case card (pushdown on a param) follows the param and rebuilds its table
   assert.deepEqual(card.updates[1].y.smps, ['P3']);
   assert.equal(card.grid, 2);
 });
+
+// --- param pickers show the current value; text panels; crowded labels ---
+
+test('shouldTranspose ignores a transpose:true that would undo data already laid out as points', function () {
+  var points = { y: { vars: ['R1', 'R2'], smps: ['Year', 'A', 'B'], data: [[2022, 1, 2], [2023, 3, 4]] } };
+  var panel = { transpose: true, config: { graphType: 'Scatter2D', xAxis: ['A'], yAxis: ['B'] } };
+  assert.equal(shouldTranspose(panel, points), false);
+  assert.equal(shouldTranspose(panel, { y: { vars: ['A', 'B'], smps: ['R1', 'R2'], data: [[1, 3], [2, 4]] } }), true);
+  assert.equal(shouldTranspose({ transpose: true, config: { graphType: 'Scatter2D' } }, points), true);
+});
+
+test('a param picker starts on its parameter\'s value and follows it', async function () {
+  for (var style of ['dropdown', 'radio', 'buttons']) {
+    installDom();
+    var container = document.createElement('div');
+    var spec = {
+      id: 'p-' + style, title: 'P', params: { year: { value: 2022, type: 'number' } },
+      layout: { cols: 12, items: [{ panel: 'pick', x: 0, y: 0, w: 3, h: 1 }] }, data: { d: { kind: 'inline', value: { y: { vars: ['n'], smps: ['a'], data: [[1]] } } } },
+      panels: { pick: { type: 'control', mode: 'param', param: 'year', style: style, options: ['2021', 2022, 2023] } }
+    };
+    var handle = await renderDashboard(spec, container, { CanvasXpress: function () {} });
+    await handle.ready;
+    var shown = function () {
+      if (style === 'dropdown') return container.querySelector('.cxd-annctl-select').value;
+      if (style === 'radio') return container.querySelectorAll('input').map(function (r) { return r.checked ? 1 : 0; }).join('');
+      return container.querySelectorAll('.cxd-annctl-segbtn').map(function (b) { return b.classList.contains('cxd-annctl-on') ? 1 : 0; }).join('');
+    };
+    var expected = style === 'dropdown' ? ['2', '1', '0', ''] : ['0010', '0100', '1000', '0000'];
+    assert.equal(shown(), expected[0], style + ' starts on 2022, not All');
+    await handle.setParam('year', 2021);
+    assert.equal(shown(), expected[1], style + ' follows a change made elsewhere');
+    await handle.setParam('year', null);
+    assert.equal(shown(), expected[2], style + ' shows All when cleared');
+    await handle.setParam('year', 1999);
+    assert.equal(shown(), expected[3], style + ' selects nothing for a value it does not offer');
+  }
+});
+
+test('a text panel renders Markdown and leaves plain text as written', async function () {
+  installDom();
+  var container = document.createElement('div');
+  var spec = {
+    id: 't', title: 'T', data: { d: { kind: 'inline', value: {} } },
+    layout: { cols: 12, items: [{ panel: 'a', x: 0, y: 0, w: 6, h: 1 }, { panel: 'b', x: 6, y: 0, w: 6, h: 1 }] },
+    panels: { a: { type: 'text', text: '## Title' }, b: { type: 'text', text: 'Plain <b>' } }
+  };
+  await (await renderDashboard(spec, container, { CanvasXpress: function () {} })).ready;
+  var texts = container.querySelectorAll('.cxd-text');
+  assert.ok(texts[0].classList.contains('cxd-md'), 'rendered as Markdown');
+  assert.ok(!texts[1].classList.contains('cxd-md'));
+  assert.equal(texts[1].textContent, 'Plain <b>');
+});
+
+test('a chart with many samples thins its date labels unless the config already chose', async function () {
+  installDom();
+  var configs = [];
+  function FakeCX(id, data, config) { configs.push(config); }
+  var smps = [];
+  for (var y = 1800; y < 2024; y++) smps.push(String(y));
+  var data = { y: { vars: ['n'], smps: smps, data: [smps.map(Number)] } };
+  var few = { y: { vars: ['n'], smps: ['a', 'b'], data: [[1, 2]] } };
+  var spec = {
+    id: 'l', title: 'L', data: { d: { kind: 'inline', value: data }, f: { kind: 'inline', value: few } },
+    layout: { cols: 12, items: ['a', 'b', 'c', 'e'].map(function (p, i) { return { panel: p, x: i * 3, y: 0, w: 3, h: 2 }; }) },
+    panels: {
+      a: { dataRef: 'd', config: { graphType: 'Area', title: 'a' } },
+      b: { dataRef: 'd', config: { graphType: 'Line', title: 'b', smpLabelInterval: 25 } },
+      c: { dataRef: 'f', config: { graphType: 'Line', title: 'c' } },
+      e: { dataRef: 'd', config: { graphType: 'Heatmap', title: 'e' } }
+    }
+  };
+  await (await renderDashboard(spec, document.createElement('div'), { CanvasXpress: FakeCX })).ready;
+  var auto = {};
+  configs.forEach(function (c) { auto[c.title] = c.smpLabelTimeAuto; });
+  assert.deepEqual(auto, { a: true, b: undefined, c: undefined, e: undefined });
+});

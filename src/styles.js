@@ -259,6 +259,15 @@ export var dashboardCss = [
   '  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
   '.cxd-text { width: 100%; height: 100%; padding: 5px 12px; overflow: auto;',
   '  font: 16px/1.35 var(--cxd-font); color: var(--cxd-title); white-space: pre-wrap; word-break: break-word; }',
+  // Markdown text: its own blocks carry the breaks, so line ends are not kept.
+  '.cxd-md { white-space: normal; }',
+  '.cxd-md h1, .cxd-md h2, .cxd-md h3, .cxd-md h4, .cxd-md h5, .cxd-md h6 { margin: 0 0 .3em; line-height: 1.2; font-weight: 700; }',
+  '.cxd-md h1 { font-size: 1.7em; } .cxd-md h2 { font-size: 1.45em; } .cxd-md h3 { font-size: 1.2em; }',
+  '.cxd-md h4, .cxd-md h5, .cxd-md h6 { font-size: 1em; }',
+  '.cxd-md p { margin: 0 0 .6em; } .cxd-md ul, .cxd-md ol { margin: 0 0 .6em; padding-left: 1.4em; }',
+  '.cxd-md > :last-child { margin-bottom: 0; }',
+  '.cxd-md code { font: .9em/1.3 var(--cx-font-mono); }',
+  '.cxd-md a { color: var(--cxd-link, inherit); text-decoration: underline; }',
   // Text elements are chrome-free by default (no border/background) so they sit
   // on the dashboard background; an explicit panel.bg fills the cell instead.
   '.cxd-text-cell { border: none; background: transparent; z-index: 2; }',

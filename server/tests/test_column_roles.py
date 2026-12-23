@@ -44,8 +44,8 @@ def test_dates_keys_text_and_wide_dimensions():
     assert infer_role("sample_id", list(range(100, 160)))["role"] == "key"
     assert infer_role("alpha-3", ["BEL", "BGR", "FRA"])["role"] == "key"
     assert infer_role("Flag", ["https://x/be.png", "https://x/bg.png"])["role"] == "text"
-    many = infer_role("city", ["c%d" % (i % 30) for i in range(90)])
-    assert many["role"] == "dimension" and many["distinct"] == 30
+    many = infer_role("city", ["c%d" % (i % 70) for i in range(210)])
+    assert many["role"] == "dimension" and many["distinct"] == 70
     assert len(many["values"]) == 8 and many["more"] is True
     assert infer_role("empty", [None, ""])["role"] == "dimension"
 
