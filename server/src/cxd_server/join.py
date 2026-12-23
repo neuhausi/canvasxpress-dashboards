@@ -17,12 +17,63 @@ JOIN_TYPES = ("inner", "left", "right", "outer")
 AXES = ("smps", "vars")
 
 
+def _is_tabular(data: Any) -> bool:
+    """A tabular 2D array: a header row followed by data rows (a stored CSV dataset)."""
+    return isinstance(data, list) and len(data) > 0 and isinstance(data[0], list)
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def _as_number(value: Any) -> Optional[float]:
+    """The finite number a cell holds, or None (mirrors JavaScript's Number())."""
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
+def _tabular_to_cx(table: List[List[Any]], axis: str) -> Dict[str, Any]:
+    """Read a tabular 2D array as a CanvasXpress data object (mirrors ``tabularToCx`` in join.js).
+
+    Every header column stays addressable by name: a column whose non-blank cells are all
+    numeric becomes a measure, any other a row annotation. Rows are named ``R1``, ``R2``, ...
+    (the ids CanvasXpress gives the same array). Along ``"smps"`` the rows are samples
+    (annotations in ``x``); along ``"vars"`` they are variables (annotations in ``z``).
+    """
+    header = [str(name) for name in table[0]]
+    rows = table[1:]
+    ids = ["R%d" % (i + 1) for i in range(len(rows))]
+    measures: List[str] = []
+    matrix: List[List[Any]] = []
+    annotations: Dict[str, List[Any]] = {}
+    for c, name in enumerate(header):
+        cells = [row[c] if c < len(row) else None for row in rows]
+        present = [cell for cell in cells if not _is_blank(cell)]
+        numeric = bool(present) and all(_as_number(cell) is not None for cell in present)
+        if numeric:
+            measures.append(name)
+            matrix.append([None if _is_blank(cell) else _as_number(cell) for cell in cells])
+        else:
+            annotations[name] = [None if _is_blank(cell) else cell for cell in cells]
+    if axis == "vars":
+        by_row = [[column[r] for column in matrix] for r in range(len(ids))]
+        return {"y": {"vars": ids, "smps": measures, "data": by_row}, "z": annotations}
+    return {"y": {"vars": measures, "smps": ids, "data": matrix}, "x": annotations}
+
+
 class _Table:
     """One side of a join, read as rows along an axis (smps or vars)."""
 
     def __init__(self, data: Any, name: str, axis: str):
         if axis not in AXES:
             raise ValueError('join axis must be "smps" or "vars" (got "%s")' % axis)
+        if _is_tabular(data):
+            data = _tabular_to_cx(data, axis)
         y = data.get("y") if isinstance(data, dict) else None
         if not isinstance(y, dict) or not isinstance(y.get("smps"), list):
             raise ValueError('join input "%s" must be a CanvasXpress {y:{vars,smps,data}} object' % name)

@@ -401,6 +401,15 @@ test('setSourcePushdown sets, keeps the filters flag, and removes an empty query
   assert.deepEqual(validateSpec(s1).errors, []);
   assert.equal(Object.prototype.hasOwnProperty.call(setSourcePushdown(s1, 'sales', null).data.sales, 'pushdown'), false);
   assert.throws(function () { setSourcePushdown(s0, 'nope', q); }, /no data source named "nope"/);
+  // A pivot rides along while the query still groups by its column and has a measure.
+  var wide = { groupBy: ['Arm', 'Site'], measures: [{ fn: 'count' }], pivot: { column: 'Site' } };
+  var s2 = setSourcePushdown(s0, 'sales', wide);
+  assert.deepEqual(s2.data.sales.pushdown.pivot, { column: 'Site' });
+  assert.deepEqual(validateSpec(s2).errors, []);
+  var edited = setSourcePushdown(s2, 'sales', { groupBy: ['Arm', 'Site'], measures: [{ fn: 'count' }], limit: 3 });
+  assert.deepEqual(edited.data.sales.pushdown.pivot, { column: 'Site' }, 'kept when the query does not mention it');
+  assert.equal(setSourcePushdown(s2, 'sales', { groupBy: ['Arm'], measures: [{ fn: 'count' }] }).data.sales.pushdown.pivot, undefined, 'dropped with its column');
+  assert.equal(setSourcePushdown(s2, 'sales', { groupBy: ['Arm', 'Site'], measures: [{ fn: 'count' }], pivot: null }).data.sales.pushdown.pivot, undefined, 'removed on request');
   var live = setDataSource(s0, 'feed', { kind: 'live', url: '/s' });
   assert.throws(function () { setSourcePushdown(live, 'feed', q); }, /live source cannot be shaped/);
 });

@@ -411,6 +411,34 @@ test('a connector source with pushdown sends it as _q (and keys the cache on it)
   assert.ok(url.indexOf('/c/api/data?source=o&_q={"groupBy":["r"],"measures":[{"fn":"count"}],"where":[{"column":"r","op":"in","value":["A"]}]}') === 0, url);
 });
 
+test('a pivot is reshaped here: the database gets the aggregate without pivot, orderBy or limit', async function () {
+  // What the connector returns for groupBy [month, region] + sum(amount).
+  var aggregate = { y: { vars: ['sum_amount'], smps: ['Jan', 'Jan', 'Feb'], data: [[10, 20, 30]] }, x: { region: ['EMEA', 'APAC', 'EMEA'] } };
+  var fetchStub = fakeFetch({ body: JSON.stringify(aggregate) });
+  var store = createDataStore({ fetch: fetchStub, cache: new Map(), baseUrl: 'http://x' });
+  var src = { kind: 'connector', url: '/c/api/data?source=o', ttl: 60000, pushdown: {
+    groupBy: ['month', 'region'], measures: [{ fn: 'sum', column: 'amount' }],
+    pivot: { column: 'region' }, orderBy: [{ column: 'EMEA', desc: true }], limit: 5 } };
+  var data = await store.resolve('o', src);
+  var url = decodeURIComponent(fetchStub.calls[0].url);
+  assert.ok(url.indexOf('/c/api/data?source=o&_q={"groupBy":["month","region"],"measures":[{"fn":"sum","column":"amount"}]}') === 0, url);
+  assert.deepEqual(data, { y: { vars: ['APAC', 'EMEA'], smps: ['Feb', 'Jan'], data: [[null, 20], [30, 10]] } });
+  // Served from the cache, it is pivoted again (the cache keeps the aggregate as fetched).
+  assert.deepEqual(await store.resolve('o', src), data);
+  assert.equal(fetchStub.calls.length, 1);
+  assert.equal(pushdownQuery(src.pushdown, {}), '{"groupBy":["month","region"],"measures":[{"fn":"sum","column":"amount"}]}');
+});
+
+test('an inline source pivots in the browser, with the same answer', async function () {
+  var rows = { y: { vars: ['amount'], smps: ['r1', 'r2', 'r3', 'r4'], data: [[10, 20, 25, 5]] },
+    x: { month: ['Jan', 'Jan', 'Feb', 'Feb'], region: ['EMEA', 'APAC', 'EMEA', 'EMEA'] } };
+  var store = createDataStore({ fetch: fakeFetch(), cache: new Map() });
+  var data = await store.resolve('s', { kind: 'inline', value: rows, pushdown: {
+    groupBy: ['month', 'region'], measures: [{ fn: 'sum', column: 'amount' }],
+    pivot: { column: 'region' }, orderBy: [{ column: 'EMEA', desc: true }], limit: 5 } });
+  assert.deepEqual(data, { y: { vars: ['APAC', 'EMEA'], smps: ['Feb', 'Jan'], data: [[null, 20], [30, 10]] } });
+});
+
 test('a root-relative connector URL resolves against a subpath baseUrl only', async function () {
   async function fetched(baseUrl, url) {
     var fetchStub = fakeFetch();

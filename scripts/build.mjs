@@ -110,6 +110,14 @@ if (!outOverride) try {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'canvasxpress-dashboards.umd.js'), umd);
   });
+  // The R widget's manifest names the bundle's version: stamp it on every build so a version
+  // bump can never leave it behind (tests/wrappers.test.js checks it matches package.json).
+  var widgetYaml = join(root, 'r', 'inst', 'htmlwidgets', 'cxdashboard.yaml');
+  if (existsSync(widgetYaml)) {
+    var yamlText = readFileSync(widgetYaml, 'utf8');
+    var stamped = yamlText.replace(/^(\s*version:\s*).*$/m, '$1' + VERSION);
+    if (stamped !== yamlText) writeFileSync(widgetYaml, stamped);
+  }
 } catch (e) {
   // Server package may be absent in a slim checkout — non-fatal.
 }

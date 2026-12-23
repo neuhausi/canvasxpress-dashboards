@@ -19,6 +19,12 @@
  *    rows -> CanvasXpress rule (first column = row ids; numeric columns are
  *    variables, the rest annotations), so it matches a database source.
  *  - `orderBy` names an output column (nulls last); `limit` keeps the first N.
+ *  - `pivot` (aggregate mode only) spreads one `groupBy` column across the
+ *    output: its values become columns and the other `groupBy` columns stay
+ *    the rows, as `tidyr::pivot_wider()` / pandas `unstack()` do. It is a
+ *    reshape of the aggregate, run here for every kind of source (see
+ *    {@link pivotPushdown}); with a pivot, `orderBy` and `limit` apply to the
+ *    pivoted rows.
  *
  * @module pushdown
  */
@@ -74,9 +80,169 @@ export function runPushdown(data, query, axis) {
     if (query.columns && query.columns.length) {
       throw new Error('Use \'columns\' for rows, or \'groupBy\'/\'measures\' for aggregates');
     }
+    if (query.pivot) {
+      // Sort and limit belong to the pivoted rows, so the aggregate runs without them.
+      var unsorted = { groupBy: groupBy, measures: query.measures };
+      return pivotPushdown(aggregate(rows, groupBy, measures, unsorted, column), query);
+    }
     return aggregate(rows, groupBy, measures, query, column);
   }
+  if (query.pivot) throw new Error('pivot needs groupBy and measures');
   return selectRows(data, axis, fields, rows, query, column);
+}
+
+/**
+ * Pivot an aggregate wider: spread the values of one `groupBy` column across
+ * the output as columns, one row per combination of the other `groupBy`
+ * columns. It reshapes the aggregate a `pushdown` query returned -- from a
+ * database or from {@link runPushdown} -- so both give the same table.
+ *
+ *  - `pivot.column`: the `groupBy` column whose values become columns.
+ *  - `pivot.values` (optional): the values to keep, in this order. Without it,
+ *    every value found, in ascending order.
+ *  - `pivot.fill` (optional): the number put where a row has no such group
+ *    (default: missing).
+ *
+ * With one measure a column is named after its pivot value (`"High"`); with
+ * several, after the measure and the value (`"mean_dose_High"`), as
+ * `pivot_wider()` names them. Rows keep the order the aggregate gave them,
+ * then `orderBy` (any output column) and `limit` apply. The first remaining
+ * `groupBy` column names the rows; with none left there is one row, `all`.
+ *
+ * @param {object} result - The aggregate, a CanvasXpress `{y}` data object whose
+ *   row ids are the first `groupBy` column.
+ * @param {object} pushdown - The query: `{groupBy, measures, pivot, orderBy?, limit?}`.
+ * @returns {object} The pivoted CanvasXpress data object (`result` itself when
+ *   the query has no `pivot`).
+ * @throws {Error} When `pivot.column` is not a `groupBy` column, there is no
+ *   measure, two outputs share a name, or `orderBy` is not an output column.
+ * @public
+ */
+export function pivotPushdown(result, pushdown) {
+  var pivot = pushdown && pushdown.pivot;
+  if (!pivot) return result;
+  var groupBy = Array.isArray(pushdown.groupBy) ? pushdown.groupBy : [];
+  var measures = (pushdown.measures || []).map(normalizeMeasure);
+  if (typeof pivot.column !== 'string' || groupBy.indexOf(pivot.column) === -1) {
+    throw new Error('pivot.column must be one of the groupBy columns');
+  }
+  if (!measures.length) throw new Error('pivot needs at least one measure');
+  var rowKeys = groupBy.filter(function (name) { return name !== pivot.column; });
+  var ids = result && result.y && Array.isArray(result.y.smps) ? result.y.smps : [];
+  var cache = {};
+
+  /**
+   * A column of the aggregate by row: the first groupBy column is its row ids.
+   * @param {string} name - A groupBy column or a measure's output name.
+   * @returns {Array} Values.
+   */
+  function column(name) {
+    if (!Object.prototype.hasOwnProperty.call(cache, name)) {
+      if (name === groupBy[0]) {
+        cache[name] = ids;
+      } else {
+        var col = tableColumn(result, 'smps', name);
+        if (!col) throw new Error('pivot: the aggregate has no column "' + name + '"');
+        cache[name] = col.values;
+      }
+    }
+    return cache[name];
+  }
+
+  var pivotValues = column(pivot.column);
+  var found = [];
+  var seen = {};
+  var r;
+  for (r = 0; r < ids.length; r++) {
+    var label = pivotLabel(pivotValues[r]);
+    if (!Object.prototype.hasOwnProperty.call(seen, label)) {
+      seen[label] = true;
+      found.push(label);
+    }
+  }
+  var labels = Array.isArray(pivot.values) && pivot.values.length
+    ? pivot.values.map(pivotLabel)
+    : found.sort(compare);
+
+  // One output row per combination of the remaining group columns, in the
+  // order the aggregate first gave them.
+  var groups = [];
+  var byKey = {};
+  for (r = 0; r < ids.length; r++) {
+    var values = rowKeys.length ? rowKeys.map(function (name) { return column(name)[r]; }) : ['all'];
+    var key = JSON.stringify(values);
+    if (!Object.prototype.hasOwnProperty.call(byKey, key)) {
+      byKey[key] = { values: values, cells: {} };
+      groups.push(byKey[key]);
+    }
+    var cells = byKey[key].cells;
+    var at = pivotLabel(pivotValues[r]);
+    for (var m = 0; m < measures.length; m++) {
+      cells[JSON.stringify([measures[m].as, at])] = column(measures[m].as)[r];
+    }
+  }
+  if (!rowKeys.length && !groups.length) groups.push({ values: ['all'], cells: {} });
+
+  var header = rowKeys.length ? rowKeys.slice() : ['group'];
+  var cellKeys = [];
+  measures.forEach(function (measureSpec) {
+    labels.forEach(function (name) {
+      var out = measures.length === 1 ? name : measureSpec.as + '_' + name;
+      if (header.indexOf(out) > -1) throw new Error('Two outputs are named "' + out + '"');
+      header.push(out);
+      cellKeys.push(JSON.stringify([measureSpec.as, name]));
+    });
+  });
+  var fill = typeof pivot.fill === 'number' ? pivot.fill : null;
+  var table = groups.map(function (g) {
+    return g.values.concat(cellKeys.map(function (cellKey) {
+      return Object.prototype.hasOwnProperty.call(g.cells, cellKey) ? g.cells[cellKey] : fill;
+    }));
+  });
+  var order = sortRows(table.map(function (row, i) { return i; }), pushdown.orderBy, header, function (name, i) {
+    return table[i][header.indexOf(name)];
+  });
+  if (typeof pushdown.limit === 'number') order = order.slice(0, pushdown.limit);
+  return pivotedToCx(header, header.length - cellKeys.length, order.map(function (i) { return table[i]; }));
+}
+
+/**
+ * The column name a pivot value gives: its text, or `NA` when missing.
+ * @param {*} value - A value of the pivot column.
+ * @returns {string} The label.
+ */
+function pivotLabel(value) {
+  return isNullValue(value) ? 'NA' : String(value);
+}
+
+/**
+ * A pivoted table as a CanvasXpress data object. The first key column names
+ * the rows and the other key columns are annotations. A pivoted column is a
+ * variable when its present values are all numbers -- a missing cell does not
+ * demote it, since a pivot leaves one wherever a row has no such group.
+ * @param {string[]} header - Column names: the key columns, then the pivoted ones.
+ * @param {number} keyCount - How many leading columns are keys.
+ * @param {Array[]} rows - The rows.
+ * @returns {object} The CanvasXpress data object.
+ */
+function pivotedToCx(header, keyCount, rows) {
+  var vars = [];
+  var data = [];
+  var x = {};
+  for (var c = 1; c < header.length; c++) {
+    var values = rows.map(function (row) { return row[c]; });
+    var present = values.filter(function (v) { return !isNullValue(v); });
+    var numeric = c >= keyCount && present.every(function (v) { return typeof v === 'number' && isFinite(v); });
+    if (numeric) {
+      vars.push(header[c]);
+      data.push(values.map(function (v) { return isNullValue(v) ? null : v; }));
+    } else {
+      x[header[c]] = values;
+    }
+  }
+  var out = { y: { vars: vars, smps: rows.map(function (row) { return String(row[0]); }), data: data } };
+  if (Object.keys(x).length) out.x = x;
+  return out;
 }
 
 /**

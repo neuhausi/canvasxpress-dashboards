@@ -634,7 +634,9 @@ export function removeCalculatedField(spec, ref, name) {
  * `filters` flag (whether a Filters panel pushes its picks) is kept.
  * @param {object} spec - The current spec.
  * @param {string} ref - The data source name.
- * @param {?object} query - `{where?, columns?, groupBy?, measures?, orderBy?, limit?}`, or null.
+ * @param {?object} query - `{where?, columns?, groupBy?, measures?, orderBy?, limit?, pivot?}`, or null.
+ *   Without a `pivot` key the source's existing pivot is kept while it still applies;
+ *   `pivot: null` removes it.
  * @returns {object} A new spec with the query set.
  * @throws {Error} When the source is missing or live.
  * @public
@@ -651,6 +653,12 @@ export function setSourcePushdown(spec, ref, query) {
   });
   if (query && typeof query.limit === 'number' && query.limit > 0) out.limit = query.limit;
   var old = source.pushdown;
+  // A pivot rides along: the one given, else the source's existing one, as
+  // long as the query still groups by its column and has a measure to spread.
+  var pivot = query && query.pivot !== undefined ? query.pivot : (old && typeof old === 'object' ? old.pivot : null);
+  if (pivot && typeof pivot === 'object' && out.groupBy && out.groupBy.indexOf(pivot.column) > -1 && out.measures) {
+    out.pivot = pivot;
+  }
   if (Object.keys(out).length) {
     if (old && typeof old === 'object' && Object.prototype.hasOwnProperty.call(old, 'filters')) out.filters = old.filters;
     copy.pushdown = out;

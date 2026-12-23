@@ -79,6 +79,9 @@ export function describePushdown(pushdown) {
       if (parts.length) agg += ' (' + parts.join(', ') + ')';
     }
     if (groupBy.length) agg += ' grouped by ' + groupBy.join(', ');
+    if (pushdown.pivot && typeof pushdown.pivot === 'object' && pushdown.pivot.column) {
+      agg += ', pivoted on ' + pushdown.pivot.column;
+    }
     clauses.push(agg);
   } else if (Array.isArray(pushdown.columns) && pushdown.columns.length) {
     clauses.push('selected columns ' + pushdown.columns.join(', '));

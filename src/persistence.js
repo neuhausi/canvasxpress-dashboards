@@ -340,6 +340,31 @@ export function createDashboardClient(options) {
         .then(function (r) { return r.policy; });
     },
     /**
+     * A dataset's columns with what each is for: its role (`measure`,
+     * `dimension`, `time`, `key` or `text`), type, distinct count, sample values
+     * and range. Roles are inferred from the data; one the owner chose is marked
+     * `set: true`.
+     * @param {string} id - Dataset id.
+     * @param {object} [opts] - `{store, owner}`.
+     * @returns {Promise<{columns: object[], roles: string[]}>} The profile and the
+     *   roles a column may take.
+     */
+    getDatasetProfile: function (id, opts) {
+      return request('GET', resourcePath('dataset', id, '/profile', opts));
+    },
+    /**
+     * Set the owner's column roles for a dataset (owner, or admin). The mapping
+     * replaces the stored one: a column left out, or given `null`, goes back to
+     * its inferred role, and `{}` clears every choice.
+     * @param {string} id - Dataset id.
+     * @param {object} roles - `{<column>: <role>|null}`.
+     * @param {object} [opts] - `{store, owner}`.
+     * @returns {Promise<{columns: object[], roles: string[]}>} The updated profile.
+     */
+    setDatasetRoles: function (id, roles, opts) {
+      return request('PUT', resourcePath('dataset', id, '/roles', opts), { roles: roles || {} });
+    },
+    /**
      * Lineage of the dashboards the user can open (admins: `{all: true}` for everyone's).
      * @param {object} [opts] - `{all}`.
      * @returns {Promise<object>} `{ dashboards, datasets, connectors }`.

@@ -42,6 +42,7 @@ from . import cx_convert
 from . import ask as ask_qa
 from .insights import compute_insights
 from .join import join_data
+from .column_roles import ROLES as COLUMN_ROLES, check_roles, profile_columns
 from .billing import EntitlementStore, TokenPool
 from .datasets import DatasetStore, reshape_to_cx, filter_cx_data
 from .engine import DEFAULT_CANVASXPRESS_URL, EngineMiddleware, engine_is_default
@@ -80,7 +81,7 @@ updated spec, preserving ids and anything the user didn't ask to change.
 
 ## Dashboard spec contract
 {
-  "schemaVersion": "1.3", "id": "<kebab-case>", "title": "<Title>", "version": 1,
+  "schemaVersion": "1.6", "id": "<kebab-case>", "title": "<Title>", "version": 1,
   "layout": {"cols": 12, "rowHeight": 130, "gap": 12,
              "items": [{"panel": "<panel-id>", "x": 0-11, "y": 0+, "w": 1-12, "h": 1+}]},
   "data": {"<ref>": {"kind": "dataset", "id": "<dataset id>", "store": "<store>"}
@@ -109,7 +110,18 @@ updated spec, preserving ids and anything the user didn't ask to change.
                   // a pushed (SSE) stream; only when the user asks for live /
                   // real-time data and a stream exists; bind Line/Area/Bar panels
               any source may add "axis": "smps" (default, one row per sample)
-              | "vars" (one row per variable: scatter-oriented data) */},
+              | "vars" (one row per variable: scatter-oriented data)
+              any source except "live" may add "pushdown" to aggregate, filter,
+              sort or reshape its rows before they are charted (see Shaping data):
+                {"groupBy"?: ["<column>", ...],
+                 "measures"?: [{"fn": "count|count_distinct|sum|avg|min|max",
+                                "column"?: "<column>", "as"?: "<output name>"}],
+                 "where"?: [{"column": "<column>", "op": "=|!=|<|<=|>|>=|in|not_in|between|is_null|not_null",
+                             "value"?: <literal | [list] | "$param">}],
+                 "pivot"?: {"column": "<one of groupBy>", "values"?: [...], "fill"?: <number>},
+                 "columns"?: ["<column>", ...],   // rows mode: instead of groupBy/measures
+                 "orderBy"?: ["<output>" | {"column": "<output>", "desc": true}],
+                 "limit"?: <1-1000000>} */},
   "relationships"?: [{"left": "<ref>", "right": "<ref>",
                       "on"?: <same forms as a join's on>}],
   "markingMode"?: "focus|highlight|ghost",
@@ -224,9 +236,61 @@ with options/optionsFrom/style:"search".
   summary's group column becomes the row ids (not an annotation), so don't
   colour or group by it. "args" reach the code ONLY through the `params`
   mapping — Python params["name"], R params$name — never as bare variables.
-- Totals per category (e.g. a pie or bar of revenue BY region) need the rows
-  aggregated first: when data functions are AVAILABLE use a function source
-  that sums per category; otherwise chart the rows as they are.
+- Column roles. Each dataset below lists "column_roles": for every column its
+  "role", "type", how many "distinct" values it has, and for a non-measure
+  some of its "values" (all of them unless "more" is true) or its "min"/"max".
+  Use them instead of guessing from names:
+  * "measure": a number to plot or aggregate. Sum amounts and counts; AVERAGE
+    rates, shares, percentages, scores and indexes (never sum those).
+  * "dimension": a category: groupBy, colorBy, groupingFactors, a pivot
+    column, or a Filters field. Its "values" are the exact strings to use in a
+    "where" value or in pivot "values". When a dimension has a value that
+    stands for everybody ("Total", "T", "All", "TOTAL") next to its
+    breakdowns, a chart that is not about that breakdown must keep only that
+    value with a "where", or it double counts.
+  * "time": the period of a trend: the first groupBy column, the "orderBy",
+    and the axis of a Line or Area. A "time" column is never a measure, even
+    when its values are numbers (a year): never sum, average or plot it as a
+    value.
+  * "key": an identifier (country code, sample id). Never aggregate or plot
+    it. A key or dimension with the same name and overlapping values in two
+    datasets is what links them: join or relate on it. To keep only the rows
+    of one table that exist in another (the countries of a region out of a
+    world table), inner-join on that column.
+  * "text": free text or a link; do not chart it.
+  A column marked "set": true was assigned by the dataset's owner: trust it.
+- Shaping data ("pushdown"). A chart draws the rows it is given, so a source
+  with one row per record must be SHAPED before a chart that shows one mark
+  per category or per period. Declare a source for each shape a panel needs
+  (several sources may name the same dataset id) and give it a "pushdown":
+  * A total, average or count BY a category (bar, pie, treemap, ranked list):
+    "groupBy": ["<category>"], "measures": [{"fn": "sum", "column": "<number>"}].
+    The result has one row per category. Its FIRST groupBy column becomes the
+    row ids (the category labels on the axis) and is no longer a column, so
+    never colorBy, group or filter by it; further groupBy columns stay
+    annotations. Each measure is a variable named by "as", else
+    "<fn>_<column>" (sum_amount), or "count".
+  * A measure OVER TIME (or over any ordered column) with ONE SERIES PER GROUP
+    (a line or area per country, product, arm): group by both and pivot the
+    group: "groupBy": ["<period>", "<group>"],
+    "measures": [{"fn": "avg", "column": "<number>"}],
+    "pivot": {"column": "<group>"}, "orderBy": ["<period>"].
+    The result has one row per period and one variable PER GROUP VALUE, named
+    after the value (with several measures: "<measure name>_<value>"). Chart
+    it as Line/Area with no colorBy and no groupingFactors: the series ARE the
+    variables. "values" keeps only the listed group values, in that order (use
+    it when the user names the groups, or to keep a chart readable); "fill": 0
+    suits counts and sums.
+  * A single series over time needs no pivot: "groupBy": ["<period>"] and one
+    measure, "orderBy": ["<period>"].
+  * Only some rows: "where" (all clauses AND-ed); "op" defaults to "=", and a
+    value may be a "$param" a control sets. "limit" with "orderBy" gives a top N.
+  * With a pivot, "orderBy" and "limit" apply to the pivoted rows.
+  Do NOT shape a source for charts that need every record: Scatter2D,
+  Boxplot, Violin, Histogram, Density, KaplanMeier, Heatmap of a matrix, or a
+  Filters panel. Panels on differently shaped sources do not share
+  selections. Use a function source only for what pushdown cannot express
+  (models, custom scores), and only when data functions are AVAILABLE.
 - To LINK sources without blending them (selecting rows in one chart marks the
   related rows in charts of another source, and a filter control on one source
   filters related panels), add a "relationships" entry with the same "left",
@@ -2373,6 +2437,56 @@ def create_dashboards_app(
              columns=len((policy or {}).get("columns") or []))
         return {"policy": policy}
 
+    @app.get("/api/datasets/{dataset_id}/profile")
+    def get_dataset_profile(request: Request, dataset_id: str, store: Optional[str] = None,
+                            owner: Optional[str] = None):
+        """A dataset's columns with their role (measure / dimension / time / key / text),
+        type, distinct count, sample values and range. Roles are inferred from the data;
+        the owner's choices (``PUT .../roles``) win and are marked ``set``. Computed from the
+        data the caller may see, so a row/column policy applies here as it does to a read."""
+        user = require_user(request)
+        ds_store = resolve_dataset_store(store)
+        data, data_owner = None, user
+        if owner and owner != user:
+            data_owner = owner
+            if dataset_access(user, owner, store, dataset_id):
+                data = ds_store.get(owner, dataset_id)
+        else:
+            data = ds_store.get(user, dataset_id)
+            if data is None and examples_owner and examples_owner != user:
+                data = ds_store.get(examples_owner, dataset_id)
+                data_owner = examples_owner
+        if data is None:
+            raise HTTPException(status_code=404, detail="No such dataset")
+        data = secured(data, user, data_owner, store, dataset_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="No such dataset")
+        note(request, owner=data_owner, store=store)
+        return {"columns": profile_columns(data, ds_store.get_roles(data_owner, dataset_id)),
+                "roles": list(COLUMN_ROLES)}
+
+    @app.put("/api/datasets/{dataset_id}/roles")
+    async def set_dataset_roles(request: Request, dataset_id: str, store: Optional[str] = None,
+                                owner: Optional[str] = None):
+        """Set the owner's column roles: body ``{"roles": {"<column>": "<role>" | null}}``.
+        The mapping replaces the stored one; ``null`` (or leaving a column out) returns that
+        column to its inferred role, and ``{"roles": {}}`` clears every override."""
+        _, owner = owned_resource(request, "dataset", dataset_id, owner, store)
+        body = await request.json()
+        if not isinstance(body, dict) or "roles" not in body:
+            raise HTTPException(status_code=400, detail="Body must be {roles}")
+        ds_store = resolve_dataset_store(store)
+        data = ds_store.get(owner, dataset_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="No such dataset")
+        try:
+            roles = check_roles(body["roles"], data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        ds_store.set_roles(owner, dataset_id, roles)
+        note(request, owner=owner, store=store, roles=len(roles))
+        return {"columns": profile_columns(data, roles), "roles": list(COLUMN_ROLES)}
+
     def lineage_for(owners_and_ids) -> dict:
         def dataset_owner(dash_owner: str, store_name: str, dataset_id: str) -> str:
             # An unpinned source reads the dashboard owner's dataset, else the example.
@@ -3190,6 +3304,12 @@ def create_dashboards_app(
                         keys = list((data.get(annot) or {}).keys())
                         if keys:
                             entry[annot + "_annotations"] = keys[:20]
+                # What each column is for (see "Column roles" in the instructions),
+                # profiled from the rows this user may see.
+                try:
+                    entry["column_roles"] = profile_columns(data, ds.get_roles(ds_owner, meta.get("id")))
+                except Exception:   # a profile is a hint: never fail the request over it
+                    pass
                 catalog.append(entry)
 
         # Live connector sources (SQL warehouses, Google Sheets, Salesforce/
@@ -3289,10 +3409,15 @@ def create_dashboards_app(
                 "title:false). To change an existing panel's graph, call "
                 "modify_chart_config(config, instruction, dataset_id) with its current "
                 "config. Table controls need no tool. EXCEPTION: the tools only know "
-                "stored datasets, so for a panel bound to a \"join\" or \"function\" "
-                "source write its config yourself from that source's OUTPUT columns (a "
-                "join: both inputs' columns; a function: the columns your code creates) "
-                "— never pass an input dataset's id for it. After all tool calls, "
+                "stored datasets as stored, so for a panel bound to a \"join\" or "
+                "\"function\" source, or to ANY source that has a \"pushdown\", write its "
+                "config yourself from that source's OUTPUT columns (a join: both inputs' "
+                "columns; a function: the columns your code creates; a pushdown: the row "
+                "ids plus the measure names, or after a pivot one variable per group "
+                "value) — never pass an input dataset's id for it. Keep such a config "
+                "minimal, e.g. {\"graphType\":\"Line\",\"smpTitle\":\"<period>\",\"title\":false} "
+                "for a pivoted source or {\"graphType\":\"Bar\",\"graphOrientation\":"
+                "\"horizontal\",\"title\":false} for a grouped one. After all tool calls, "
                 "respond with the final JSON object only.")
 
         # The dataset catalogue changes whenever the user adds/renames/removes a

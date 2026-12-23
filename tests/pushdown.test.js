@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { runPushdown, rowsToCx } from '../src/pushdown.js';
+import { runPushdown, pivotPushdown, rowsToCx } from '../src/pushdown.js';
 
 var PARITY = JSON.parse(fs.readFileSync(new URL('./fixtures/pushdown-parity.json', import.meta.url), 'utf8'));
 
@@ -85,4 +85,102 @@ test('rowsToCx follows the connector: first column = ids, all-number columns = v
     x: { label: ['x', 'y'], mixed: [1, null] }
   });
   assert.deepEqual(rowsToCx(['k', 'n'], []), { y: { vars: [], smps: [], data: [] }, x: { n: [] } });
+});
+
+// --- pivot: spread one groupBy column across the output ----------------------
+
+var PIVOT_ORACLE = JSON.parse(fs.readFileSync(new URL('./fixtures/pushdown-pivot-oracle.json', import.meta.url), 'utf8'));
+
+/**
+ * A pushdown result back as a table (`[row id, ...columns]`), in a given
+ * column order, so it can be compared with the R table cell by cell.
+ * @param {object} cx - A CanvasXpress data object from runPushdown.
+ * @param {string[]} header - The expected column names (first = the row key).
+ * @returns {Array[]} The rows.
+ */
+function asTable(cx, header) {
+  return cx.y.smps.map(function (id, r) {
+    return [id].concat(header.slice(1).map(function (name) {
+      var v = cx.y.vars.indexOf(name);
+      if (v > -1) return cx.y.data[v][r];
+      return cx.x && Object.prototype.hasOwnProperty.call(cx.x, name) ? cx.x[name][r] : undefined;
+    }));
+  });
+}
+
+Object.keys(PIVOT_ORACLE.cases).forEach(function (name) {
+  test('pivot gives the same table as tidyr::pivot_wider(): ' + name, function () {
+    var entry = PIVOT_ORACLE.cases[name];
+    var out = runPushdown(PARITY.base, norm(entry.query), 'smps');
+    var header = entry.expected.header;
+    // Every output is there, in R's column order, and nothing else.
+    var outputs = out.y.vars.concat(out.x ? Object.keys(out.x) : []);
+    assert.deepEqual(outputs.slice().sort(), header.slice(1).sort());
+    assert.deepEqual(out.y.vars, header.slice(1), 'pivoted columns are variables, in R\'s order');
+    assert.deepEqual(norm(asTable(out, header)), norm(entry.expected.rows));
+  });
+});
+
+test('pivot: values picks and orders the columns; a value with no group is all fill', function () {
+  var out = runPushdown(PARITY.base, {
+    groupBy: ['region', 'product'], measures: [{ fn: 'sum', column: 'amount' }],
+    pivot: { column: 'product', values: ['C', 'A', 'Z'], fill: 0 }
+  });
+  assert.deepEqual(out.y.vars, ['C', 'A', 'Z']);
+  assert.deepEqual(out.y.smps, ['EMEA', 'APAC', 'AMER', '']);
+  assert.deepEqual(out.y.data, [[50, 5, 0, 20], [40, 40, 15, 0], [0, 0, 0, 0]]);
+});
+
+test('pivot: orderBy and limit apply to the pivoted rows, and may name a pivoted column', function () {
+  var query = {
+    groupBy: ['region', 'product'], measures: [{ fn: 'sum', column: 'amount' }],
+    pivot: { column: 'product' }, orderBy: [{ column: 'B', desc: true }], limit: 2
+  };
+  var out = runPushdown(PARITY.base, query);
+  assert.deepEqual(out.y.smps, ['AMER', 'APAC'], 'two ROWS, not two groups');
+  assert.deepEqual(out.y.data[out.y.vars.indexOf('B')], [60, 35]);
+  assert.throws(function () {
+    runPushdown(PARITY.base, { groupBy: ['region', 'product'], measures: [{ fn: 'count' }], pivot: { column: 'product' }, orderBy: ['product'] });
+  }, /orderBy "product" is not an output column/);
+});
+
+test('pivot: with only the pivot column grouped there is one row, all', function () {
+  var out = runPushdown(PARITY.base, { groupBy: ['product'], measures: [{ fn: 'count' }], pivot: { column: 'product' } });
+  assert.deepEqual(out, { y: { vars: ['A', 'B', 'C'], smps: ['all'], data: [[4], [3], [3]] } });
+});
+
+test('pivot: more row keys stay annotations; a sparse column stays a variable', function () {
+  var out = runPushdown(PARITY.base, {
+    groupBy: ['region', 'product', 'qty'], measures: [{ fn: 'sum', column: 'amount', as: 's' }], pivot: { column: 'qty' },
+    where: [{ column: 'region', op: 'in', value: ['EMEA'] }]
+  });
+  assert.deepEqual(out.y.smps, ['EMEA', 'EMEA', 'EMEA']);
+  assert.deepEqual(out.x, { product: ['A', 'B', 'C'] });
+  assert.deepEqual(out.y.vars, ['1', '2', '3']);
+  assert.deepEqual(out.y.data, [[40, null, null], [null, 25, null], [null, null, 50]]);
+});
+
+test('pivot reads a tabular array (a stored CSV dataset) too', function () {
+  var rows = [['week', 'arm', 'ctdna'], [0, 'Low', 10], [0, 'High', 12], [4, 'Low', 8], [4, 'High', 4], [4, 'High', 6]];
+  var out = runPushdown(rows, { groupBy: ['week', 'arm'], measures: [{ fn: 'avg', column: 'ctdna' }], pivot: { column: 'arm', values: ['Low', 'High'] } });
+  assert.deepEqual(out, { y: { vars: ['Low', 'High'], smps: ['0', '4'], data: [[10, 8], [12, 5]] } });
+});
+
+test('pivot: errors', function () {
+  var base = PARITY.base;
+  assert.throws(function () { runPushdown(base, { groupBy: ['region'], measures: [{ fn: 'count' }], pivot: { column: 'product' } }); }, /pivot\.column must be one of the groupBy columns/);
+  assert.throws(function () { runPushdown(base, { groupBy: ['region', 'product'], pivot: { column: 'product' } }); }, /pivot needs at least one measure/);
+  assert.throws(function () { runPushdown(base, { columns: ['amount'], pivot: { column: 'product' } }); }, /pivot needs groupBy and measures/);
+  // A pivot value that collides with a row key column.
+  var clash = { y: { vars: ['v'], smps: ['a', 'b'], data: [[1, 2]] }, x: { g: ['x', 'y'], k: ['g', 'h'] } };
+  assert.throws(function () { runPushdown(clash, { groupBy: ['g', 'k'], measures: [{ fn: 'sum', column: 'v' }], pivot: { column: 'k' } }); }, /Two outputs are named "g"/);
+});
+
+test('pivotPushdown reshapes an aggregate that came from a database, and passes through without a pivot', function () {
+  // What a connector returns for groupBy [region, product] + sum(amount): rows named by the first key.
+  var query = { groupBy: ['region', 'product'], measures: [{ fn: 'sum', column: 'amount', as: 's' }] };
+  var fromDb = runPushdown(PARITY.base, query);
+  assert.equal(pivotPushdown(fromDb, query), fromDb, 'no pivot: untouched');
+  var pivoted = pivotPushdown(fromDb, { groupBy: query.groupBy, measures: query.measures, pivot: { column: 'product' }, orderBy: ['region'] });
+  assert.deepEqual(pivoted, { y: { vars: ['A', 'B', 'C'], smps: ['', 'AMER', 'APAC', 'EMEA'], data: [[null, 15, 40, 40], [null, 60, 35, 25], [20, null, 5, 50]] } });
 });

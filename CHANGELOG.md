@@ -5,6 +5,57 @@ Notable changes to `canvasxpress-dashboards` (the npm package) and its server
 
 ## Unreleased
 
+### Datasets: column roles
+- Every dataset column now has a **role** (`measure`, `dimension`, `time`, `key` or `text`) and a
+  small profile: its type, how many distinct values it has, a few of them (all of them up to 20),
+  and its range. Roles are inferred from the column's name and values: a whole-number column named
+  for a period (`Year`, `week`) is `time`, not a measure; an identifier or code is a `key`; a link
+  or long text is `text`.
+- `GET /api/datasets/{id}/profile` returns the profile. `PUT /api/datasets/{id}/roles` with
+  `{"roles": {"<column>": "<role>" | null}}` lets the owner override a role; the choice is stored
+  with the dataset, wins over the inferred role and comes back marked `set`. The profile is
+  computed from the rows the caller may see, so a row or column policy applies to it.
+- The natural-language builder receives each dataset's profile and is told how to use it: average
+  rates and scores, never plot a `time` or `key` column as a value, use a dimension's listed values
+  in filters and pivots, keep only the "total" value of a breakdown that a chart is not about, and
+  join tables on a shared key.
+- **Data → 🏷 Column roles** on a dataset you own lists every column with its role, type, distinct
+  count, sample values and range, and lets you change a role, save, or reset every role to the
+  inferred one. New client methods `getDatasetProfile(id, opts)` and `setDatasetRoles(id, roles, opts)`.
+- Roles do not change how a chart reads a dataset; they inform the builder.
+
+### Pushdown: a `pivot` step
+- `pushdown.pivot` (`{column, values?, fill?}`) spreads one `groupBy` column across the result: its
+  values become columns and the other `groupBy` columns stay the rows, as `tidyr::pivot_wider()` and
+  pandas `unstack()` do. It turns a grouped result into the shape a line chart wants (one row per
+  period, one series per group) without an R or Python function source.
+- With one measure a column is named after its value; with several, after the measure and the value
+  (`sum_amount_AMER`). `values` picks and orders the columns (default: every value found, ascending);
+  `fill` sets the value for a row that has no such group (default: missing). `orderBy` and `limit`
+  apply to the pivoted rows.
+- The pivot reshapes the aggregate in the browser for every kind of source, so a connector needs no
+  change: it still groups and filters in its database, and the request it gets carries no `pivot`,
+  `orderBy` or `limit` when a pivot is set. New export `pivotPushdown(result, pushdown)`.
+- Checked against `tidyr::pivot_wider()` (`tests/fixtures/pushdown-pivot-oracle.R`).
+- **Spec 1.6.** `pushdown.pivot` is the format change; additive migration.
+- The builder's Shape data dialog has no pivot control yet; it keeps a source's existing pivot when
+  the query is edited.
+
+### Natural-language builder: it now shapes data
+- The builder's instructions describe the `pushdown` grammar, including `pivot`. It used to be told to
+  chart row-level data as it is unless an R or Python function source was available; it now adds a
+  grouped source for a total or ranking by category and a pivoted one for a measure over time with
+  one series per group, and leaves row-level sources alone for scatter, box and distribution charts.
+- With the chart-config tools on, the builder writes the config itself for a panel on a shaped
+  source, since the tools only know a dataset's stored columns.
+
+### Joins, links and the Filters panel on stored CSV datasets
+- A dataset uploaded as CSV is stored as a header row plus data rows, and `kind:"join"` sources,
+  `relationships` and the Filters panel rejected it with `join input "..." must be a CanvasXpress
+  {y:{vars,smps,data}} object`. They now read it as a table: every column stays addressable by name
+  (numeric columns are measures, the rest annotations) and the rows are named `R1`, `R2`, ... as
+  CanvasXpress names them. The server-side join used by dashboard Q&A reads it the same way.
+
 ### GENCODE Explorer: a regional association (LocusZoom) view
 - `GET /api/gencode?gene=<g>&view=locus` returns the **same window** as a regional association
   plot: the GWAS Catalog rows the browser view draws as 1 bp boxes become a `dataframe` track of

@@ -389,6 +389,30 @@ test('pushdown: allowed on any source except live (it runs in the browser when t
   assert.ok(validateSpec(spec({ kind: 'inline', value: value, pushdown: true })).errors.some(function (e) { return /pushdown must be an object/.test(e); }));
 });
 
+test('pushdown.pivot: needs its column among groupBy and a measure', function () {
+  var spec = function (pushdown) {
+    return { id: 'd', layout: { cols: 12, items: [] }, panels: {},
+      data: { s: { kind: 'inline', value: { y: { vars: ['v'], smps: ['a'], data: [[1]] } }, pushdown: pushdown } } };
+  };
+  var q = function (pivot, more) {
+    var out = { groupBy: ['week', 'arm'], measures: [{ fn: 'avg', column: 'v' }], pivot: pivot };
+    Object.keys(more || {}).forEach(function (k) { out[k] = more[k]; });
+    return out;
+  };
+  var has = function (pushdown, pattern) { return validateSpec(spec(pushdown)).errors.some(function (e) { return pattern.test(e); }); };
+  assert.deepEqual(validateSpec(spec(q({ column: 'arm' }))).errors, []);
+  assert.deepEqual(validateSpec(spec(q({ column: 'arm', values: ['Low', 'High', 3], fill: 0 }, { orderBy: ['Low'], limit: 10 }))).errors, []);
+  assert.ok(has(q('arm'), /pushdown\.pivot must be an object/));
+  assert.ok(has(q({}), /pivot\.column must name a groupBy column/));
+  assert.ok(has(q({ column: 'dose' }), /pivot\.column "dose" must be one of groupBy/));
+  assert.ok(has(q({ column: 'arm', into: 'x' }), /pivot has an unknown key "into"/));
+  assert.ok(has(q({ column: 'arm', values: [] }), /pivot\.values must be a non-empty list of values/));
+  assert.ok(has(q({ column: 'arm', values: [{ a: 1 }] }), /pivot\.values must be a non-empty list of values/));
+  assert.ok(has(q({ column: 'arm', fill: 'none' }), /pivot\.fill must be a number/));
+  assert.ok(has({ groupBy: ['week', 'arm'], pivot: { column: 'arm' } }, /pivot needs at least one measure/));
+  assert.ok(has({ columns: ['v'], pivot: { column: 'arm' } }, /pivot\.column "arm" must be one of groupBy/));
+});
+
 test('layout.stackBelow takes a px width or false', function () {
   function withStack(v) {
     return Object.assign({}, VALID, { layout: Object.assign({}, VALID.layout, { stackBelow: v }) });

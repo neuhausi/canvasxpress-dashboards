@@ -30,12 +30,14 @@
  *  - `1.5` — reproducibility metadata: optional `panel.provenance`
  *    (auto-derived method line, figure-legend footer) and `source.provenance`
  *    (method / dataVersion / asOf / params snapshot).
+ *  - `1.6` — pushdown `pivot`: spread one `groupBy` column of an aggregate
+ *    across the columns (`column`, optional `values` and `fill`).
  *
  * @module spec
  */
 
 /** @type {string} The format version this library writes. */
-export var DASHBOARD_SCHEMA_VERSION = '1.5';
+export var DASHBOARD_SCHEMA_VERSION = '1.6';
 
 /** @type {string} The URL of the published JSON Schema. */
 export var DASHBOARD_SCHEMA_URL = 'https://canvasxpress.org/schema/dashboard.schema.json';
@@ -76,6 +78,12 @@ export var MIGRATIONS = [
     from: '1.4',
     to: '1.5',
     description: 'Additive: panel / source provenance (reproducibility metadata) (no rewrite)',
+    up: function (spec) { return spec; }
+  },
+  {
+    from: '1.5',
+    to: '1.6',
+    description: 'Additive: pushdown pivot step (no rewrite)',
     up: function (spec) { return spec; }
   }
 ];

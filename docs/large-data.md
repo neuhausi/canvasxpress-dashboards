@@ -46,8 +46,43 @@ source's own `SELECT` (written by its owner) as a subquery.
 | `orderBy` | Output names, or `{column, desc}`. |
 | `limit` | Up to 1,000,000. The connector also caps results at `CX_MAX_ROWS` (default 100,000). |
 | `filters` | `false` keeps Filters-panel picks in the browser (default: sent to the database). |
+| `pivot` | With `groupBy` and `measures`: `{column, values?, fill?}` spreads one `groupBy` column across the result. See [Pivot](#pivot). |
 
 Chart the measures by name, for example `"xAxis": ["sum_amount"]`.
+
+### Pivot
+
+A grouped result has one row per group. A line of revenue per month with one series per
+region needs it the other way round: one row per month and one column per region. `pivot`
+does that reshape, as `tidyr::pivot_wider()` and pandas `unstack()` do:
+
+```jsonc
+"pushdown": {
+  "groupBy": ["month", "region"],
+  "measures": [{ "fn": "sum", "column": "amount" }],
+  "pivot": { "column": "region" },
+  "orderBy": ["month"]
+}
+```
+
+| month | AMER | APAC | EMEA |
+|---|---|---|---|
+| 2026-01 | 120 | 80 | 95 |
+| 2026-02 | 135 | | 101 |
+
+| `pivot` key | Takes |
+|---|---|
+| `column` | The `groupBy` column whose values become columns. The other `groupBy` columns stay the rows; with none left there is one row, `all`. |
+| `values` | Only these values, in this order. Default: every value found, in ascending order. |
+| `fill` | A number for a row that has no such group (`0` suits counts and sums). Default: missing. |
+
+With one measure each column is named after its value (`AMER`). With several, after the
+measure and the value (`sum_amount_AMER`, `count_AMER`). `orderBy` and `limit` apply to the
+pivoted rows, and `orderBy` may name any output column.
+
+The pivot reshapes the aggregate in the browser, for every kind of source. A connector still
+groups and filters in its database; only the reshape of that (already small) result happens
+here, so a connector needs no change to support it.
 
 **Parameters.** A filter value may be a `"$name"` parameter, which a
 [param control](live-data-controls.md) sets:

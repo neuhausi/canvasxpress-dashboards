@@ -88,12 +88,13 @@ def test_schema_version_rules():
     assert spec_compatibility({}) == ("older", "1.0")
     assert spec_compatibility({"schemaVersion": "1.1"}) == ("older", "1.1")
     assert spec_compatibility({"schemaVersion": "1.2"}) == ("older", "1.2")
-    assert spec_compatibility({"schemaVersion": "1.3"}) == ("current", "1.3")
-    assert spec_compatibility({"schemaVersion": "1.4"}) == ("newer-minor", "1.4")
+    assert spec_compatibility({"schemaVersion": "1.3"}) == ("older", "1.3")
+    assert spec_compatibility({"schemaVersion": "1.6"}) == ("current", "1.6")
+    assert spec_compatibility({"schemaVersion": "1.7"}) == ("newer-minor", "1.7")
     assert spec_compatibility({"schemaVersion": "3.0"}) == ("newer-major", "3.0")
     assert spec_compatibility({"schemaVersion": "1.1\n"})[0] == "invalid"
     newer = _spec({"a": _INLINE, "s": {"kind": "stream"}}, ref="a")
-    newer["schemaVersion"] = "1.4"
+    newer["schemaVersion"] = "1.7"
     result = validate_spec(newer)
     assert result["valid"] is True and len(result["warnings"]) == 1
     newer["schemaVersion"] = "2.0"
@@ -225,3 +226,26 @@ def test_storyboard():
     assert validate_spec(empty)["errors"] == ["spec.storyboard.steps must be a non-empty array"]
     empty["storyboard"] = [1]
     assert validate_spec(empty)["errors"] == ["spec.storyboard must be an object"]
+
+
+def test_pushdown_pivot_needs_its_column_among_groupby_and_a_measure():
+    """pushdown.pivot spreads one groupBy column across the output (mirrors validateSpec.js)."""
+    def errors(pushdown):
+        return validate_spec(_spec({"a": dict(_INLINE, pushdown=pushdown)}, ref="a"))["errors"]
+
+    def q(pivot, **more):
+        return dict({"groupBy": ["week", "arm"], "measures": [{"fn": "avg", "column": "v"}], "pivot": pivot}, **more)
+
+    assert errors(q({"column": "arm"})) == []
+    assert errors(q({"column": "arm", "values": ["Low", "High", 3], "fill": 0}, orderBy=["Low"], limit=10)) == []
+    for pushdown, fragment in (
+            (q("arm"), "pushdown.pivot must be an object"),
+            (q({}), "pivot.column must name a groupBy column"),
+            (q({"column": "dose"}), 'pivot.column "dose" must be one of groupBy'),
+            (q({"column": "arm", "into": "x"}), 'pivot has an unknown key "into"'),
+            (q({"column": "arm", "values": []}), "pivot.values must be a non-empty list of values"),
+            (q({"column": "arm", "values": [{"a": 1}]}), "pivot.values must be a non-empty list of values"),
+            (q({"column": "arm", "fill": "none"}), "pivot.fill must be a number"),
+            ({"groupBy": ["week", "arm"], "pivot": {"column": "arm"}}, "pivot needs at least one measure"),
+            ({"columns": ["v"], "pivot": {"column": "arm"}}, 'pivot.column "arm" must be one of groupBy')):
+        assert any(fragment in e for e in errors(pushdown)), (fragment, errors(pushdown))

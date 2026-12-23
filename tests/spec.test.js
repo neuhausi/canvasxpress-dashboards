@@ -53,7 +53,7 @@ test('migrateSpec stamps the current version without touching the input', functi
   var out = migrateSpec(input);
   assert.equal(out.from, '1.0');
   assert.equal(out.to, DASHBOARD_SCHEMA_VERSION);
-  assert.deepEqual(out.applied, ['1.0 -> 1.1', '1.1 -> 1.2', '1.2 -> 1.3', '1.3 -> 1.4', '1.4 -> 1.5']);
+  assert.deepEqual(out.applied, ['1.0 -> 1.1', '1.1 -> 1.2', '1.2 -> 1.3', '1.3 -> 1.4', '1.4 -> 1.5', '1.5 -> 1.6']);
   assert.equal(out.spec.schemaVersion, DASHBOARD_SCHEMA_VERSION);
   assert.equal('schemaVersion' in input, false, 'input not modified');
   assert.deepEqual(migrateSpec(out.spec).applied, [], 'idempotent on a current spec');
@@ -117,7 +117,7 @@ test('provenance (1.5): panel + source provenance survive migrate + canonical se
   assert.deepEqual(roundtripped.panels.bar.provenance, spec.panels.bar.provenance, 'panel provenance preserved verbatim');
   assert.deepEqual(roundtripped.data.s.provenance, spec.data.s.provenance, 'source provenance preserved verbatim');
   assert.deepEqual(canonicalSpec(roundtripped), canonicalSpec(migrated), 'no key is added, dropped or reordered');
-  assert.deepEqual(migrateSpec(migrated).applied, [], 'a 1.5 spec needs no further migration');
+  assert.deepEqual(migrateSpec(migrated).applied, [], 'a current spec needs no further migration');
 });
 
 test('dashboardDiff: equal specs, and layout items matched by panel id', function () {

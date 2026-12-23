@@ -123,7 +123,7 @@ test('an empty match yields an empty (but well-formed) data object', function ()
 });
 
 test('rejects non-{y} inputs, unknown how, and missing keys', function () {
-  assert.throws(function () { joinData([['a']], SAMPLES, { leftName: 'tab' }); }, /"tab" must be a CanvasXpress/);
+  assert.throws(function () { joinData(['a'], SAMPLES, { leftName: 'tab' }); }, /"tab" must be a CanvasXpress/);
   assert.throws(function () { joinData(SAMPLES, CLINICAL, { how: 'cross' }); }, /join how must be one of/);
   assert.throws(function () { joinData(SAMPLES, CLINICAL, { on: 'Nope', rightName: 'clin' }); }, /join key "Nope" not found in "left"/);
   assert.throws(function () { joinData(SAMPLES, CLINICAL, { on: [] }); }, /at least one key/);
@@ -203,4 +203,77 @@ test('transposeCxData swaps axes, matrix and annotations', async function () {
   assert.deepEqual(t.x, { u: ['k', 'm'] });
   assert.deepEqual(t.m, { t: 1 });
   assert.deepEqual(transposeCxData(t).y, data.y, 'round trip');
+});
+
+// Stored CSV datasets arrive as a header row plus data rows, not a {y} object.
+var SATISFACTION_ROWS = [
+  ['Country', 'Year', 'Life satisfaction'],
+  ['Belgium', 2022, 7.6],
+  ['Bulgaria', 2022, 5.6],
+  ['Belgium', 2023, 7.7]
+];
+var COUNTRY_ROWS = [
+  ['Country', 'sub-region'],
+  ['Belgium', 'Western Europe'],
+  ['Bulgaria', 'Eastern Europe'],
+  ['Malta', 'Southern Europe']
+];
+var RENEWABLE_ROWS = [
+  ['Year', 'Country', 'Renewable %'],
+  [2022, 'Belgium', 13.8],
+  [2022, 'Bulgaria', ''],
+  [2023, 'Belgium', 14.7]
+];
+
+test('joins two tabular arrays on a named column, keeping every header column', function () {
+  var out = joinData(SATISFACTION_ROWS, COUNTRY_ROWS, { on: 'Country' });
+  assert.deepEqual(out.y.smps, ['R1', 'R2', 'R3']);
+  assert.deepEqual(out.y.vars, ['Year', 'Life satisfaction']);
+  assert.deepEqual(out.y.data, [[2022, 2022, 2023], [7.6, 5.6, 7.7]]);
+  assert.deepEqual(out.x, {
+    Country: ['Belgium', 'Bulgaria', 'Belgium'],
+    'sub-region': ['Western Europe', 'Eastern Europe', 'Western Europe']
+  });
+});
+
+test('joins tabular arrays on a composite key that includes a numeric column', function () {
+  var out = joinData(SATISFACTION_ROWS, RENEWABLE_ROWS, {
+    on: [{ left: 'Country', right: 'Country' }, { left: 'Year', right: 'Year' }]
+  });
+  assert.deepEqual(out.y.smps, ['R1', 'R2', 'R3']);
+  assert.deepEqual(out.y.vars, ['Year', 'Life satisfaction', 'Renewable %']);
+  // A blank numeric cell is a missing value, not a zero.
+  assert.deepEqual(out.y.data[2], [13.8, null, 14.7]);
+});
+
+test('a tabular array read along the vars axis puts its rows on y.vars', function () {
+  var out = joinData(SATISFACTION_ROWS, RENEWABLE_ROWS, {
+    on: [{ left: 'Country', right: 'Country' }, { left: 'Year', right: 'Year' }], axis: 'vars'
+  });
+  assert.deepEqual(out.y.vars, ['R1', 'R2', 'R3']);
+  assert.deepEqual(out.y.smps, ['Year', 'Life satisfaction', 'Renewable %']);
+  assert.deepEqual(out.y.data, [[2022, 7.6, 13.8], [2022, 5.6, null], [2023, 7.7, 14.7]]);
+  assert.deepEqual(out.z.Country, ['Belgium', 'Bulgaria', 'Belgium']);
+});
+
+test('a tabular array joins with a {y} data object', function () {
+  var regions = { y: { vars: ['Population'], smps: ['Belgium', 'Bulgaria'], data: [[11.6, 6.8]] } };
+  var out = joinData(SATISFACTION_ROWS, regions, { on: { left: 'Country', right: 'smps' } });
+  assert.deepEqual(out.y.vars, ['Year', 'Life satisfaction', 'Population']);
+  assert.deepEqual(out.y.data[2], [11.6, 6.8, 11.6]);
+});
+
+test('tableFields, tableColumn and matchIds read a tabular array', async function () {
+  const { tableFields, tableColumn } = await import('../src/join.js');
+  assert.deepEqual(tableFields(COUNTRY_ROWS, 'smps'), { columns: [], annotations: ['Country', 'sub-region'] });
+  assert.deepEqual(tableFields(SATISFACTION_ROWS, 'smps'), { columns: ['Year', 'Life satisfaction'], annotations: ['Country'] });
+  assert.deepEqual(tableColumn(COUNTRY_ROWS, 'smps', 'sub-region'), {
+    ids: ['R1', 'R2', 'R3'], values: ['Western Europe', 'Eastern Europe', 'Southern Europe']
+  });
+  assert.deepEqual(matchIds(COUNTRY_ROWS, SATISFACTION_ROWS, ['R1'], { on: 'Country' }), ['R1', 'R3']);
+});
+
+test('a non-table input is still rejected', function () {
+  assert.throws(function () { joinData([], COUNTRY_ROWS, { on: 'Country' }); }, /must be a CanvasXpress/);
+  assert.throws(function () { joinData('rows', COUNTRY_ROWS, { on: 'Country' }); }, /must be a CanvasXpress/);
 });

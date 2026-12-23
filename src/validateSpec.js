@@ -497,7 +497,8 @@ function checkJoin(src, at, data, errors) {
  * @returns {void}
  * @private
  */
-var PUSHDOWN_KEYS = ['columns', 'groupBy', 'measures', 'where', 'orderBy', 'limit', 'filters'];
+var PUSHDOWN_KEYS = ['columns', 'groupBy', 'measures', 'where', 'orderBy', 'limit', 'filters', 'pivot'];
+var PIVOT_KEYS = ['column', 'values', 'fill'];
 var PUSHDOWN_FNS = ['count', 'count_distinct', 'sum', 'avg', 'mean', 'min', 'max'];
 var PUSHDOWN_OPS = ['=', '!=', '<', '<=', '>', '>=', 'in', 'not_in', 'between', 'is_null', 'not_null'];
 
@@ -568,6 +569,37 @@ function checkPushdown(src, at, spec, errors) {
   if (Array.isArray(p.columns) && p.columns.length && grouped) {
     errors.push(here + ' uses columns (rows) or groupBy/measures (aggregates), not both');
   }
+  if (p.pivot != null) checkPivot(p, here, errors);
+}
+
+/**
+ * Check a pushdown's `pivot`: it spreads one `groupBy` column across the
+ * output, so it needs that column among `groupBy` and at least one measure.
+ * @param {object} p - The pushdown block.
+ * @param {string} here - Its path for messages.
+ * @param {string[]} errors - Collected errors.
+ * @returns {void}
+ * @private
+ */
+function checkPivot(p, here, errors) {
+  var pivot = p.pivot;
+  var at = here + '.pivot';
+  if (!pivot || typeof pivot !== 'object' || Array.isArray(pivot)) { errors.push(at + ' must be an object'); return; }
+  Object.keys(pivot).forEach(function (k) {
+    if (PIVOT_KEYS.indexOf(k) === -1) errors.push(at + ' has an unknown key "' + k + '"');
+  });
+  if (typeof pivot.column !== 'string' || !pivot.column) {
+    errors.push(at + '.column must name a groupBy column');
+  } else if (!(Array.isArray(p.groupBy) && p.groupBy.indexOf(pivot.column) > -1)) {
+    errors.push(at + '.column "' + pivot.column + '" must be one of groupBy');
+  }
+  if (!(Array.isArray(p.measures) && p.measures.length)) errors.push(at + ' needs at least one measure');
+  if (pivot.values != null && !(Array.isArray(pivot.values) && pivot.values.length && pivot.values.every(function (value) {
+    return typeof value === 'string' || (typeof value === 'number' && isFinite(value)) || typeof value === 'boolean';
+  }))) {
+    errors.push(at + '.values must be a non-empty list of values');
+  }
+  if (pivot.fill != null && !(typeof pivot.fill === 'number' && isFinite(pivot.fill))) errors.push(at + '.fill must be a number');
 }
 
 /**

@@ -35,7 +35,7 @@ _CALC_TARGETS = ("variable", "sampleAnnotation", "variableAnnotation")
 _BIN_METHODS = ("equalWidth", "quantile", "percentile", "custom")
 # The dashboard spec format version this server reads/writes — keep in sync with
 # DASHBOARD_SCHEMA_VERSION in src/spec.js.
-DASHBOARD_SCHEMA_VERSION = "1.3"
+DASHBOARD_SCHEMA_VERSION = "1.6"
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
 
@@ -464,7 +464,8 @@ def join_cycle(ref: str, data: dict) -> Optional[list]:
     return visit(ref)
 
 
-_PUSHDOWN_KEYS = ("columns", "groupBy", "measures", "where", "orderBy", "limit", "filters")
+_PUSHDOWN_KEYS = ("columns", "groupBy", "measures", "where", "orderBy", "limit", "filters", "pivot")
+_PIVOT_KEYS = ("column", "values", "fill")
 _PUSHDOWN_FNS = ("count", "count_distinct", "sum", "avg", "mean", "min", "max")
 _PUSHDOWN_OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null",
                  "not_null")
@@ -591,6 +592,45 @@ def _check_pushdown(src: dict, at: str, params: Any, errors: list) -> None:
                    or (isinstance(measures, list) and measures))
     if isinstance(p.get("columns"), list) and p.get("columns") and grouped:
         errors.append(here + " uses columns (rows) or groupBy/measures (aggregates), not both")
+    if p.get("pivot") is not None:
+        _check_pivot(p, here, errors)
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value and value not in (float("inf"), float("-inf")))
+
+
+def _check_pivot(p: dict, here: str, errors: list) -> None:
+    """Check a pushdown's ``pivot`` (mirrors ``checkPivot`` in validateSpec.js).
+
+    It spreads one ``groupBy`` column across the output, so it needs that column among
+    ``groupBy`` and at least one measure.
+    """
+    pivot = p.get("pivot")
+    at = here + ".pivot"
+    if not _is_obj(pivot):
+        errors.append(at + " must be an object")
+        return
+    for k in pivot:
+        if k not in _PIVOT_KEYS:
+            errors.append(at + ' has an unknown key "%s"' % k)
+    column = pivot.get("column")
+    group_by = p.get("groupBy")
+    if not (_is_str(column) and column):
+        errors.append(at + ".column must name a groupBy column")
+    elif not (isinstance(group_by, list) and column in group_by):
+        errors.append(at + '.column "%s" must be one of groupBy' % column)
+    measures = p.get("measures")
+    if not (isinstance(measures, list) and measures):
+        errors.append(at + " needs at least one measure")
+    values = pivot.get("values")
+    if values is not None and not (isinstance(values, list) and values and all(
+            _is_str(v) or isinstance(v, bool) or _is_finite_number(v) for v in values)):
+        errors.append(at + ".values must be a non-empty list of values")
+    fill = pivot.get("fill")
+    if fill is not None and not _is_finite_number(fill):
+        errors.append(at + ".fill must be a number")
 
 
 def _check_function(src: dict, at: str, data: dict, params: Any, errors: list) -> None:

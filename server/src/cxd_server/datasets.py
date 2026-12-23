@@ -87,6 +87,26 @@ class DatasetStore:
         self._store.put(owner, dataset_id, record.blob, meta)
         return _summary_from(Summary(id=dataset_id, meta=meta), self._store_name)
 
+    def get_roles(self, owner: str, dataset_id: str) -> dict:
+        """The owner's column-role overrides ``{column: role}`` (empty when none are set)."""
+        record = self._store.get(owner, dataset_id)
+        roles = (record.meta or {}).get("roles") if record is not None else None
+        return dict(roles) if isinstance(roles, dict) else {}
+
+    def set_roles(self, owner: str, dataset_id: str, roles: dict) -> Optional[dict]:
+        """Replace a dataset's column-role overrides (re-writing its meta; an empty mapping
+        clears them). Returns the updated summary, or None if the dataset does not exist."""
+        record = self._store.get(owner, dataset_id)
+        if record is None:
+            return None
+        meta = dict(record.meta or {})
+        if roles:
+            meta["roles"] = dict(roles)
+        else:
+            meta.pop("roles", None)
+        self._store.put(owner, dataset_id, record.blob, meta)
+        return _summary_from(Summary(id=dataset_id, meta=meta), self._store_name)
+
     def get(self, owner: str, dataset_id: str) -> Optional[dict]:
         """Return the owner's CanvasXpress data object for ``dataset_id``, or None."""
         record = self._store.get(owner, dataset_id)

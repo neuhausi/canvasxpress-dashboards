@@ -323,8 +323,89 @@ export function sourceAxis(ref, sources, seen) {
 }
 
 /**
- * Read a CanvasXpress data object as a table along a row axis.
- * @param {object} data - CanvasXpress data object.
+ * Whether a value is a tabular 2D array: a header row followed by data rows.
+ * This is the shape a stored dataset keeps when it was uploaded as CSV.
+ * @param {*} data - Candidate data.
+ * @returns {boolean} True for a header-plus-rows array.
+ * @private
+ */
+function isTabular(data) {
+  return Array.isArray(data) && data.length > 0 && Array.isArray(data[0]);
+}
+
+/**
+ * Whether every non-blank cell of a tabular column is numeric (and at least
+ * one is): the rule that splits measures from annotations.
+ * @param {Array<Array>} rows - Data rows (no header).
+ * @param {number} col - Column index.
+ * @returns {boolean} True for a numeric column.
+ * @private
+ */
+function isNumericTabularColumn(rows, col) {
+  var sawNumber = false;
+  for (var i = 0; i < rows.length; i++) {
+    var value = rows[i][col];
+    if (value == null || String(value).trim() === '') continue;
+    var n = Number(value);
+    if (isNaN(n) || !isFinite(n)) return false;
+    sawNumber = true;
+  }
+  return sawNumber;
+}
+
+/**
+ * Read a tabular 2D array (header row + data rows) as a CanvasXpress data
+ * object, so it can be joined, filtered and related like any other source.
+ *
+ * Every header column stays addressable by name: a numeric column becomes a
+ * measure and any other column a row annotation. The rows are named `R1`,
+ * `R2`, ... -- the ids CanvasXpress gives the rows of the same array when it
+ * draws it -- so a selection made on the table matches the chart's rows.
+ * Along the `"smps"` axis the rows are samples (annotations in `x`); along
+ * `"vars"` they are variables (annotations in `z`), the scatter orientation.
+ *
+ * @param {Array<Array>} table - Header row followed by data rows.
+ * @param {string} axis - `"smps"` or `"vars"`.
+ * @returns {object} The CanvasXpress data object.
+ * @private
+ */
+function tabularToCx(table, axis) {
+  var header = table[0].map(function (name) { return String(name); });
+  var rows = table.slice(1);
+  var ids = rows.map(function (row, i) { return 'R' + (i + 1); });
+  var measures = [];
+  var matrix = [];
+  var annotations = {};
+  for (var c = 0; c < header.length; c++) {
+    var numeric = isNumericTabularColumn(rows, c);
+    var values = [];
+    for (var r = 0; r < rows.length; r++) {
+      var value = rows[r][c];
+      var blank = value == null || String(value).trim() === '';
+      values.push(numeric ? (blank ? null : Number(value)) : (blank ? null : value));
+    }
+    if (numeric) {
+      measures.push(header[c]);
+      matrix.push(values);
+    } else {
+      annotations[header[c]] = values;
+    }
+  }
+  if (axis === 'vars') {
+    // Rows are variables: y.data is vars x smps, so each row holds its measures.
+    var byRow = ids.map(function (id, r) {
+      return matrix.map(function (column) { return column[r]; });
+    });
+    return { y: { vars: ids, smps: measures, data: byRow }, z: annotations };
+  }
+  return { y: { vars: measures, smps: ids, data: matrix }, x: annotations };
+}
+
+/**
+ * Read a CanvasXpress data object as a table along a row axis. A tabular 2D
+ * array (header row + data rows, the shape of a stored CSV dataset) is read
+ * through {@link tabularToCx} first.
+ * @param {(object|Array<Array>)} data - CanvasXpress data object or tabular array.
  * @param {string} name - Input name (for errors).
  * @param {string} axis - `"smps"` or `"vars"`.
  * @returns {object} `{axis, ids, cols, colIndex, values, ann, annNames, colAnn, rows}`,
@@ -335,6 +416,7 @@ function toTable(data, name, axis) {
   if (AXES.indexOf(axis) === -1) {
     throw new Error('join axis must be "smps" or "vars" (got "' + axis + '")');
   }
+  if (isTabular(data)) data = tabularToCx(data, axis);
   var y = data && typeof data === 'object' && !Array.isArray(data) ? data.y : null;
   if (!y || !Array.isArray(y.smps)) {
     throw new Error('join input "' + name + '" must be a CanvasXpress {y:{vars,smps,data}} object');

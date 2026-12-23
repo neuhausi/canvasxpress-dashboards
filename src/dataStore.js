@@ -22,7 +22,7 @@
  */
 
 import { joinData, derivedCycle, sourceAxis } from './join.js';
-import { runPushdown } from './pushdown.js';
+import { runPushdown, pivotPushdown } from './pushdown.js';
 
 /**
  * A process-wide default cache shared across `renderDashboard` calls, so two
@@ -320,8 +320,34 @@ export function createDataStore(options) {
       var where = typeof opts.where === 'function' ? opts.where(ref) : null;
       var query = JSON.parse(pushdownQuery(sourceSpec.pushdown, opts.params, where));
       var axis = sourceSpec.kind === 'join' ? sourceAxis(ref, opts.sources || {}) : (sourceSpec.axis || 'smps');
-      return runPushdown(data, query, axis);
+      return pivoted(sourceSpec)(runPushdown(data, query, axis));
     };
+  }
+
+  /**
+   * The step that pivots an aggregate, for a source whose `pushdown` has a
+   * `pivot`. It runs after the aggregate wherever that was computed (the
+   * database for a connector or a database join, the browser otherwise), so
+   * every kind of source pivots the same way.
+   * @param {object} sourceSpec - The data source spec.
+   * @returns {function(object): object} Aggregate -> pivoted data (identity without a pivot).
+   */
+  function pivoted(sourceSpec) {
+    var p = sourceSpec && sourceSpec.pushdown;
+    if (!p || typeof p !== 'object' || !p.pivot) return function (data) { return data; };
+    return function (data) { return pivotPushdown(data, p); };
+  }
+
+  /**
+   * Chain the pivot step onto a resolve, only when the source has a pivot (a
+   * source without one resolves exactly as before, no extra tick).
+   * @param {Promise<object>} promise - The resolve (an aggregate).
+   * @param {object} sourceSpec - The data source spec.
+   * @returns {Promise<object>} The (pivoted) resolve.
+   */
+  function thenPivot(promise, sourceSpec) {
+    var p = sourceSpec && sourceSpec.pushdown;
+    return p && typeof p === 'object' && p.pivot ? promise.then(pivoted(sourceSpec)) : promise;
   }
 
   /**
@@ -411,7 +437,7 @@ export function createDataStore(options) {
           // Both inputs are tables of one connector database: join (and
           // aggregate) there. Anything it refuses is joined here instead, and
           // then its pushdown query runs here too (it used to be dropped).
-          return fetchUrl(sqlJoin).then(null, function () {
+          return fetchUrl(sqlJoin).then(pivoted(sourceSpec), function () {
             return shapeInBrowser(resolveJoin(self, ref, sourceSpec, opts), ref, sourceSpec, opts);
           });
         }
@@ -439,13 +465,15 @@ export function createDataStore(options) {
       // cached rows (the cache keeps the rows as fetched). A connector's ran
       // in its database, as the `_q` of the URL.
       var isDataset = sourceSpec.kind === 'dataset';
+      // A connector's aggregate comes back from its database; a `pivot` then
+      // reshapes it here (the cache keeps the aggregate as fetched).
 
       if (!opts.force) {
         var hit = cache.get(key);
         if (hit && hit.expires > now()) {
-          return isDataset ? shapeInBrowser(Promise.resolve(hit.data), ref, sourceSpec, opts) : Promise.resolve(hit.data);
+          return isDataset ? shapeInBrowser(Promise.resolve(hit.data), ref, sourceSpec, opts) : thenPivot(Promise.resolve(hit.data), sourceSpec);
         }
-        if (inflight[key]) return isDataset ? shapeInBrowser(inflight[key], ref, sourceSpec, opts) : inflight[key];
+        if (inflight[key]) return isDataset ? shapeInBrowser(inflight[key], ref, sourceSpec, opts) : thenPivot(inflight[key], sourceSpec);
       }
 
       var promise = fetchUrl(url, sourceSpec.headers).then(function (data) {
@@ -458,7 +486,7 @@ export function createDataStore(options) {
       });
 
       inflight[key] = promise;
-      return isDataset ? shapeInBrowser(promise, ref, sourceSpec, opts) : promise;
+      return isDataset ? shapeInBrowser(promise, ref, sourceSpec, opts) : thenPivot(promise, sourceSpec);
     },
 
     /**
@@ -766,7 +794,12 @@ export function clearSharedCache() {
  * one-value list. `extraWhere` filters (e.g. from a Filters panel) are
  * appended. Returns canonical JSON (fixed key order), so equal queries share a
  * cache entry.
- * @param {object} pushdown - `{columns?, groupBy?, measures?, where?, orderBy?, limit?}`.
+ *
+ * A `pivot` is never part of this query: it reshapes the aggregate afterwards
+ * (`pivotPushdown`), the same way for a database and a browser source. With a
+ * pivot, `orderBy` and `limit` are held back too, because they apply to the
+ * pivoted rows, not to the groups.
+ * @param {object} pushdown - `{columns?, groupBy?, measures?, where?, orderBy?, limit?, pivot?}`.
  * @param {object} [params] - Current param values.
  * @param {object[]} [extraWhere] - More `{column, op, value}` filters.
  * @returns {string} The JSON query.
@@ -793,7 +826,9 @@ export function pushdownQuery(pushdown, params, extraWhere) {
     if (Array.isArray(pushdown[k]) && pushdown[k].length) q[k] = pushdown[k];
   });
   if (where.length) q.where = where;
-  if (Array.isArray(pushdown.orderBy) && pushdown.orderBy.length) q.orderBy = pushdown.orderBy;
-  if (typeof pushdown.limit === 'number') q.limit = pushdown.limit;
+  if (!pushdown.pivot) {
+    if (Array.isArray(pushdown.orderBy) && pushdown.orderBy.length) q.orderBy = pushdown.orderBy;
+    if (typeof pushdown.limit === 'number') q.limit = pushdown.limit;
+  }
   return JSON.stringify(q);
 }

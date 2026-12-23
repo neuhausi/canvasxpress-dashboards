@@ -34,3 +34,43 @@ def test_one_to_many_qualifies_the_row_id():
 def test_missing_key_is_an_error():
     with pytest.raises(ValueError):
         join_data(EXPRESSION, CLINICAL, {"on": {"left": "nope", "right": "smps"}})
+
+
+# Stored CSV datasets arrive as a header row plus data rows, not a {y} object.
+SATISFACTION_ROWS = [["Country", "Year", "Life satisfaction"],
+                     ["Belgium", 2022.0, 7.6], ["Bulgaria", 2022.0, 5.6], ["Belgium", 2023.0, 7.7]]
+COUNTRY_ROWS = [["Country", "sub-region"], ["Belgium", "Western Europe"],
+                ["Bulgaria", "Eastern Europe"], ["Malta", "Southern Europe"]]
+RENEWABLE_ROWS = [["Year", "Country", "Renewable %"],
+                  [2022.0, "Belgium", 13.8], [2022.0, "Bulgaria", ""], [2023.0, "Belgium", 14.7]]
+BY_COUNTRY_YEAR = [{"left": "Country", "right": "Country"}, {"left": "Year", "right": "Year"}]
+
+
+def test_tabular_arrays_join_on_a_named_column():
+    out = join_data(SATISFACTION_ROWS, COUNTRY_ROWS, {"on": "Country"})
+    assert out["y"]["smps"] == ["R1", "R2", "R3"]
+    assert out["y"]["vars"] == ["Year", "Life satisfaction"]
+    assert out["y"]["data"] == [[2022.0, 2022.0, 2023.0], [7.6, 5.6, 7.7]]
+    assert out["x"] == {"Country": ["Belgium", "Bulgaria", "Belgium"],
+                        "sub-region": ["Western Europe", "Eastern Europe", "Western Europe"]}
+
+
+def test_tabular_arrays_join_on_a_composite_key_with_a_numeric_column():
+    out = join_data(SATISFACTION_ROWS, RENEWABLE_ROWS, {"on": BY_COUNTRY_YEAR})
+    assert out["y"]["vars"] == ["Year", "Life satisfaction", "Renewable %"]
+    assert out["y"]["data"][2] == [13.8, None, 14.7]   # a blank cell is missing, not zero
+
+
+def test_tabular_array_along_the_vars_axis_puts_rows_on_vars():
+    out = join_data(SATISFACTION_ROWS, RENEWABLE_ROWS, {"on": BY_COUNTRY_YEAR, "axis": "vars"})
+    assert out["y"]["vars"] == ["R1", "R2", "R3"]
+    assert out["y"]["smps"] == ["Year", "Life satisfaction", "Renewable %"]
+    assert out["y"]["data"] == [[2022.0, 7.6, 13.8], [2022.0, 5.6, None], [2023.0, 7.7, 14.7]]
+    assert out["z"]["Country"] == ["Belgium", "Bulgaria", "Belgium"]
+
+
+def test_a_non_table_input_is_still_rejected():
+    with pytest.raises(ValueError):
+        join_data([], COUNTRY_ROWS, {"on": "Country"})
+    with pytest.raises(ValueError):
+        join_data("rows", COUNTRY_ROWS, {"on": "Country"})

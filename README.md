@@ -499,7 +499,7 @@ A spec is the whole dashboard — data bindings, layout, panels, filters — in 
 JSON file you can keep in git, review, and re-render anywhere.
 
 - **Format version.** Specs carry `schemaVersion: "MAJOR.MINOR"` (currently
-  `1.1`; an unstamped spec is `1.0`). The builder and `exportSpec` stamp it; the
+  `1.6`; an unstamped spec is `1.0`). The builder and `exportSpec` stamp it; the
   renderer, builder and importer **migrate** older specs on load (`migrateSpec`).
   A MINOR bump is additive — a reader on an older MINOR renders what it knows
   and skips the rest with a warning; a MAJOR bump is migrated on load, and a

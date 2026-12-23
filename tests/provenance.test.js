@@ -22,6 +22,9 @@ test('describePushdown: aggregate (measures + groupBy)', function () {
     'aggregated (distinct count of Id)'
   );
   assert.equal(describePushdown({ groupBy: ['Region'] }), 'aggregated grouped by Region');
+  assert.equal(
+    describePushdown({ groupBy: ['Month', 'Region'], measures: [{ fn: 'count' }], pivot: { column: 'Region' } }),
+    'aggregated (count) grouped by Month, Region, pivoted on Region');
 });
 
 test('describePushdown: columns / where / orderBy / limit', function () {

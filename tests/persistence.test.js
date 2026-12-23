@@ -190,6 +190,8 @@ test('client governance methods: owner-aware load/save, grants, policy, lineage,
     'GET /api/datasets/t/grants?store=s3&owner=bob': { status: 200, body: { grants: [] } },
     'PUT /api/datasets/t/policy?store=s3': { status: 200, body: { policy: POLICY } },
     'GET /api/datasets/t?owner=bob': { status: 200, body: [['a'], [1]] },
+    'GET /api/datasets/t/profile?store=s3': { status: 200, body: { columns: [{ name: 'a', role: 'measure' }], roles: ['measure', 'key'] } },
+    'PUT /api/datasets/t/roles?store=s3': { status: 200, body: { columns: [{ name: 'a', role: 'key', set: true }], roles: ['measure', 'key'] } },
     'GET /api/admin/lineage': { status: 200, body: { dashboards: [] } },
     'POST /api/admin/roles/assign': { status: 200, body: { assignments: { 'group:a': 'viewer' } } },
     'DELETE /api/admin/groups/a%20b': { status: 200, body: { groups: [] } }
@@ -207,6 +209,10 @@ test('client governance methods: owner-aware load/save, grants, policy, lineage,
   assert.deepEqual((await client.lineage({ all: true })).dashboards, []);
   assert.equal((await client.assignRole('group:a', 'viewer'))['group:a'], 'viewer');
   assert.deepEqual(await client.deleteGroup('a b'), []);
+  assert.equal((await client.getDatasetProfile('t', { store: 's3' })).columns[0].role, 'measure');
+  var updated = await client.setDatasetRoles('t', { a: 'key' }, { store: 's3' });
+  assert.deepEqual(updated.columns[0], { name: 'a', role: 'key', set: true });
+  assert.deepEqual(JSON.parse(fetchStub.calls[fetchStub.calls.length - 1].init.body), { roles: { a: 'key' } });
 });
 
 test('client scheduling methods', async function () {

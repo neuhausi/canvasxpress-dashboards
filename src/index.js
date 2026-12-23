@@ -33,7 +33,7 @@ export {
   addRelationship, removeRelationship, setMarkingMode, buildJoinSource, encodeKeys, describeLink, MARKING_MODES,
   setCalculatedField, removeCalculatedField, describeCalculatedField, setSourcePushdown, addQueryControl
 } from './builderModel.js';
-export { runPushdown, rowsToCx, PUSHDOWN_FUNCTIONS } from './pushdown.js';
+export { runPushdown, pivotPushdown, rowsToCx, PUSHDOWN_FUNCTIONS } from './pushdown.js';
 export {
   derivePanelMethod, panelProvenanceText, describeSource, describePushdown,
   describeCalculatedFields, describeStatOptions
@@ -61,4 +61,4 @@ export {
 } from './figureComposer.js';
 
 /** @type {string} Package version. */
-export var version = '0.15.13';
+export var version = '0.15.14';

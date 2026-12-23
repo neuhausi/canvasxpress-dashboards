@@ -249,6 +249,27 @@
       --muted: var(--cx-ui-text); }
     .data-item-title { font-weight: 600; font-size:16px; }
     .data-item-meta { color: var(--muted); font-size:14px; margin-top: 2px; }
+    /* Column roles dialog (Data page) */
+    .cxd-row-icon { border: none; background: transparent; padding: 0 2px; }
+    .cxd-roles-note { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+    .cxd-roles-scroll { max-height: 52vh; overflow: auto; }
+    .cxd-roles-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .cxd-roles-table th { text-align: left; padding: 4px 8px; }
+    .cxd-roles-table th:first-child, .cxd-roles-name { padding-left: 0; }
+    .cxd-roles-table tbody tr { border-top: 1px solid var(--rail-border); vertical-align: top; }
+    .cxd-roles-table td { padding: 6px 8px; }
+    .cxd-roles-name { font-weight: 600; word-break: break-word; }
+    .cxd-roles-role { white-space: nowrap; }
+    .cxd-roles-tag { margin-left: 6px; font-size: 13px; color: var(--muted); }
+    .cxd-roles-holds, .cxd-roles-legend { color: var(--muted); }
+    .cxd-roles-values { margin-top: 2px; word-break: break-word; }
+    .cxd-roles-legend { margin: 10px 0 0; font-size: 13px; }
+    .cxd-roles-actions { display: flex; gap: 8px; margin-top: 8px; }
+    .cxd-roles-actions .cX-Button { font-size: 14px; padding: 3px 10px; cursor: pointer; }
+    .cxd-roles-save { background: var(--cx-ui-accent-strong); color: var(--cx-ui-on-accent); border: none; border-radius: var(--cx-radius-md); }
+    .cxd-roles-status { min-height: 18px; font-size: 14px; margin-top: 12px; }
+    .cxd-roles-status--ok { color: var(--cx-ui-success); }
+    .cxd-roles-status--error { color: var(--cx-ui-danger); }
     .data-preview { flex: 1 1 auto; min-width: 320px; background: var(--cx-ui-surface);
       border: 1px solid var(--rail-border); border-radius: var(--cx-radius-lg); padding: 12px; }
     .data-preview-title { font-weight: 600; margin-bottom: 10px; color: var(--cx-ui-text); }
@@ -2923,6 +2944,14 @@
             item.appendChild(timer);
           }
           if (ownsIt) {
+            var roles = smallButton('🏷', function () {
+              showColumnRoles({ id: d.id, title: d.title, store: d.store, owner: d.owner });
+            });
+            roles.className = 'cX-Button cxd-row-icon';
+            roles.title = 'Column roles: what each column is for';
+            item.appendChild(roles);
+          }
+          if (ownsIt) {
             var lock = smallButton('🔒', function () {
               showSecurity({ id: d.id, title: d.title, store: d.store, owner: d.owner });
             }, 'border:none;background:transparent;padding:0 2px');
@@ -3642,6 +3671,115 @@
     }
 
     // "Security" panel: row- and column-level rules for a stored dataset.
+    // --- Column roles: what each column of a dataset is for --------------------
+    // The server profiles every column (role, type, distinct values, range) and
+    // infers a role; here the owner reviews it and changes what it got wrong. The
+    // roles tell the dashboard assistant what to add up, what to group or pivot
+    // by, which column is the time axis and which identifies a row.
+    var COLUMN_ROLE_HELP = {
+      measure: 'A number to add up, average or plot',
+      dimension: 'A category to group, colour, pivot or filter by',
+      time: 'A period (date, year): the axis of a trend',
+      key: 'An identifier: names a row or links tables',
+      text: 'Free text or a link: not charted'
+    };
+    function showColumnRoles(res) {
+      var body = openModal('Column roles for “' + (res.title || res.id) + '”');
+      var opts = { store: res.store, owner: res.owner !== currentUser ? res.owner : undefined };
+      body.textContent = 'Loading…';
+      client.getDatasetProfile(res.id, opts).then(function (profile) {
+        var allowed = profile.roles || [];
+        var columns = profile.columns || [];
+        var inferred = {};   // the role each column has without the owner's choice
+        var chosen = {};     // the owner's choices
+        columns.forEach(function (c) { if (c.set) chosen[c.name] = c.role; else inferred[c.name] = c.role; });
+        function describe(c) {
+          var parts = [c.type];
+          parts.push(c.distinct + ' distinct');
+          if (c.missing) parts.push(c.missing + ' missing');
+          if (c.min != null && c.max != null && c.role !== 'dimension') parts.push(c.min + ' to ' + c.max);
+          return parts.join(' · ');
+        }
+        function draw() {
+          body.innerHTML =
+            '<p class="cxd-roles-note">Each column has a role, worked out from its name and ' +
+            'values. Change any that are wrong: the dashboard assistant uses them to decide what to add up, what to group by, ' +
+            'which column is the time axis and which identifies a row.</p>';
+          var table = document.createElement('table');
+          table.className = 'cxd-roles-table';
+          table.innerHTML = '<thead><tr>' +
+            '<th>Column</th><th>Role</th><th>What it holds</th></tr></thead>';
+          var tbody = document.createElement('tbody');
+          columns.forEach(function (c) {
+            var tr = document.createElement('tr');
+            tr.setAttribute('data-column', c.name);
+            var name = document.createElement('td');
+            name.className = 'cxd-roles-name';
+            name.textContent = c.name;
+            var roleCell = document.createElement('td');
+            roleCell.className = 'cxd-roles-role';
+            var select = document.createElement('select');
+            select.setAttribute('aria-label', 'Role of ' + c.name);
+            allowed.forEach(function (role) {
+              var o = document.createElement('option');
+              o.value = role; o.textContent = role; o.title = COLUMN_ROLE_HELP[role] || '';
+              select.appendChild(o);
+            });
+            select.value = c.role;
+            var tag = document.createElement('span');
+            tag.className = 'cxd-roles-tag';
+            function mark() { tag.textContent = Object.prototype.hasOwnProperty.call(chosen, c.name) ? 'set by you' : ''; }
+            select.onchange = function () { chosen[c.name] = select.value; c.role = select.value; mark(); };
+            mark();
+            roleCell.appendChild(select); roleCell.appendChild(tag);
+            var holds = document.createElement('td');
+            holds.className = 'cxd-roles-holds';
+            var values = (c.values || []).map(String).join(', ') + (c.more ? ', …' : '');
+            holds.innerHTML = esc(describe(c)) + (values ? '<div class="cxd-roles-values">' + esc(values) + '</div>' : '');
+            tr.appendChild(name); tr.appendChild(roleCell); tr.appendChild(holds);
+            tbody.appendChild(tr);
+          });
+          table.appendChild(tbody);
+          var scroller = document.createElement('div');
+          scroller.className = 'cxd-roles-scroll';
+          scroller.appendChild(table);
+          body.appendChild(scroller);
+          var legend = document.createElement('p');
+          legend.className = 'cxd-roles-legend';
+          legend.textContent = allowed.map(function (r) { return r + ': ' + (COLUMN_ROLE_HELP[r] || ''); }).join('. ') + '.';
+          body.appendChild(legend);
+          var err = document.createElement('div');
+          var actions = document.createElement('div');
+          actions.className = 'cxd-roles-actions';
+          function apply(updated) {
+            columns = updated.columns || columns;
+            inferred = {}; chosen = {};
+            columns.forEach(function (c) { if (c.set) chosen[c.name] = c.role; else inferred[c.name] = c.role; });
+          }
+          actions.appendChild(smallButton('Save roles', function () {
+            err.className = 'cxd-roles-status'; err.textContent = 'Saving…';
+            client.setDatasetRoles(res.id, chosen, opts).then(function (updated) {
+              apply(updated); draw();
+              var done = body.querySelector('.cxd-roles-status');
+              if (done) { done.className = 'cxd-roles-status cxd-roles-status--ok'; done.textContent = 'Saved.'; }
+            }, function (e) { err.className = 'cxd-roles-status cxd-roles-status--error'; err.textContent = e.message; });
+          }));
+          actions.lastChild.className = 'cX-Button cxd-roles-save';
+          actions.appendChild(smallButton('Reset to inferred', function () {
+            err.className = 'cxd-roles-status'; err.textContent = 'Resetting…';
+            client.setDatasetRoles(res.id, {}, opts).then(function (updated) {
+              apply(updated); draw();
+              var done = body.querySelector('.cxd-roles-status');
+              if (done) { done.className = 'cxd-roles-status cxd-roles-status--ok'; done.textContent = 'Every role is back to the inferred one.'; }
+            }, function (e) { err.className = 'cxd-roles-status cxd-roles-status--error'; err.textContent = e.message; });
+          }));
+          err.className = 'cxd-roles-status';
+          body.appendChild(actions); body.appendChild(err);
+        }
+        draw();
+      }, function (e) { body.textContent = 'Could not load the column roles: ' + e.message; });
+    }
+
     function showSecurity(res) {
       var body = openModal('Security for “' + (res.title || res.id) + '”');
       var opts = { store: res.store, owner: res.owner !== currentUser ? res.owner : undefined };
