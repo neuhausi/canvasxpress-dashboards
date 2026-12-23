@@ -21,7 +21,7 @@
  * @module dataStore
  */
 
-import { joinData, derivedCycle, sourceAxis } from './join.js';
+import { joinData, derivedCycle, sourceAxis, joinSideAxis } from './join.js';
 import { runPushdown, pivotPushdown } from './pushdown.js';
 
 /**
@@ -319,7 +319,7 @@ export function createDataStore(options) {
     return function (data) {
       var where = typeof opts.where === 'function' ? opts.where(ref) : null;
       var query = JSON.parse(pushdownQuery(sourceSpec.pushdown, opts.params, where));
-      var axis = sourceSpec.kind === 'join' ? sourceAxis(ref, opts.sources || {}) : (sourceSpec.axis || 'smps');
+      var axis = sourceSpec.kind === 'join' ? joinSideAxis(sourceSpec, 'left', opts.sources || {}) : (sourceSpec.axis || 'smps');
       return pivoted(sourceSpec)(runPushdown(data, query, axis));
     };
   }
@@ -590,9 +590,8 @@ function resolveJoin(store, ref, sourceSpec, opts) {
     return joinData(inputs[0], inputs[1], {
       on: sourceSpec.on,
       how: sourceSpec.how,
-      // Each side defaults to its input source's own row axis.
-      leftAxis: sourceSpec.leftAxis || sourceSpec.axis || sourceAxis(sourceSpec.left, sources),
-      rightAxis: sourceSpec.rightAxis || sourceSpec.axis || sourceAxis(sourceSpec.right, sources),
+      leftAxis: joinSideAxis(sourceSpec, 'left', sources),
+      rightAxis: joinSideAxis(sourceSpec, 'right', sources),
       suffix: sourceSpec.suffix,
       leftName: sourceSpec.left,
       rightName: sourceSpec.right

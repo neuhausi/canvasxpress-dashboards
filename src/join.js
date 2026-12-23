@@ -312,14 +312,46 @@ export function transposeCxData(data) {
 export function sourceAxis(ref, sources, seen) {
   var src = sources && Object.prototype.hasOwnProperty.call(sources, ref) ? sources[ref] : null;
   if (!src) return 'smps';
+  if (isGrouped(src)) return 'smps';
   if (src.kind === 'join') {
-    if (src.leftAxis || src.axis) return src.leftAxis || src.axis;
     seen = seen || Object.create(null);
     if (ref in seen) return 'smps';
     seen[ref] = true;
-    return sourceAxis(src.left, sources, seen);
+    return joinSideAxis(src, 'left', sources, seen);
   }
   return src.axis || 'smps';
+}
+
+/**
+ * Whether a source's `pushdown` aggregates. Its result always has one sample
+ * per group, whatever the row axis of the data it was computed from.
+ * @param {object} src - Data source spec.
+ * @returns {boolean} True when it groups or measures.
+ * @private
+ */
+function isGrouped(src) {
+  var p = src && src.pushdown;
+  return !!p && typeof p === 'object' && !!((p.groupBy && p.groupBy.length) || (p.measures && p.measures.length));
+}
+
+/**
+ * The row axis a join reads one of its inputs along: the side's own
+ * `leftAxis` / `rightAxis`, else the join's shared `axis`, else the input
+ * source's axis. A grouped input ignores the shared `axis`: its rows are
+ * always samples, so `axis: "vars"` would read its measures as the rows.
+ * The left side's axis is also the row axis of the joined rows.
+ * @param {object} join - The join source spec.
+ * @param {('left'|'right')} side - Which input.
+ * @param {object} sources - The spec's data map.
+ * @param {object} [seen] - Refs already visited (cycle guard).
+ * @returns {('smps'|'vars')} The row axis.
+ * @public
+ */
+export function joinSideAxis(join, side, sources, seen) {
+  if (join[side + 'Axis']) return join[side + 'Axis'];
+  var input = sources && Object.prototype.hasOwnProperty.call(sources, join[side]) ? sources[join[side]] : null;
+  if (join.axis && !isGrouped(input)) return join.axis;
+  return sourceAxis(join[side], sources, seen);
 }
 
 /**

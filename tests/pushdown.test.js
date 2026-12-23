@@ -87,6 +87,26 @@ test('rowsToCx follows the connector: first column = ids, all-number columns = v
   assert.deepEqual(rowsToCx(['k', 'n'], []), { y: { vars: [], smps: [], data: [] }, x: { n: [] } });
 });
 
+test('a measure missing for some groups stays a variable; one missing everywhere, or of text, does not', function () {
+  var data = {
+    y: { vars: ['pct', 'none'], smps: ['r1', 'r2', 'r3'], data: [[59, null, 32], [null, null, null]] },
+    x: { country: ['BE', 'DE', 'AL'], region: ['West', null, 'South'], label: ['b', null, 'a'] }
+  };
+  var out = runPushdown(data, {
+    groupBy: ['country', 'region'],
+    measures: [{ fn: 'avg', column: 'pct', as: 'pct' }, { fn: 'sum', column: 'none', as: 'none' }, { fn: 'max', column: 'label', as: 'label' }],
+    orderBy: [{ column: 'pct', desc: true }]
+  });
+  assert.deepEqual(out, {
+    y: { vars: ['pct'], smps: ['BE', 'AL', 'DE'], data: [[59, 32, null]] },
+    x: { region: ['West', 'South', null], none: [null, null, null], label: ['b', 'a', null] }
+  });
+  // A single measure leaves no empty annotation block behind.
+  assert.deepEqual(runPushdown(data, { groupBy: ['country'], measures: [{ fn: 'avg', column: 'pct', as: 'pct' }] }), {
+    y: { vars: ['pct'], smps: ['BE', 'DE', 'AL'], data: [[59, null, 32]] }
+  });
+});
+
 // --- pivot: spread one groupBy column across the output ----------------------
 
 var PIVOT_ORACLE = JSON.parse(fs.readFileSync(new URL('./fixtures/pushdown-pivot-oracle.json', import.meta.url), 'utf8'));

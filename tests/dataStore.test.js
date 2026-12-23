@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDataStore, DataError, isEmptyData, clearSharedCache, pushdownQuery } from '../src/dataStore.js';
+import { sourceAxis } from '../src/join.js';
 
 var CX_DATA = { y: { vars: ['R'], smps: ['A', 'B'], data: [[1, 2]] } };
 
@@ -238,6 +239,25 @@ test('a join resolves its inputs through opts.resolveInput when given', async fu
   });
   assert.deepEqual(asked, ['l', 'r']);
   assert.deepEqual(data.y.smps, ['b']);
+});
+
+test('a join of grouped sources reads their rows as samples even with a shared axis "vars"', async function () {
+  var table = [['Country', 'Year', 'V'], ['FI', 2023, 7], ['DE', 2023, 6], ['FI', 2022, 1]];
+  var grouped = function (as) {
+    return { kind: 'inline', value: table, pushdown: { where: [{ column: 'Year', op: '=', value: 2023 }], groupBy: ['Country'], measures: [{ fn: 'avg', column: 'V', as: as }] } };
+  };
+  var sources = {
+    l: grouped('sat'), r: grouped('ren'),
+    j: { kind: 'join', left: 'l', right: 'r', on: 'smps', how: 'inner', axis: 'vars' },
+    g: { kind: 'join', left: 'l', right: 'r', on: 'smps', axis: 'vars', pushdown: { measures: [{ fn: 'sum', column: 'sat', as: 'total' }] } }
+  };
+  var store = createDataStore({});
+  assert.deepEqual((await store.resolve('j', sources.j, { sources: sources })).y, { vars: ['sat', 'ren'], smps: ['FI', 'DE'], data: [[7, 6], [7, 6]] });
+  assert.deepEqual((await store.resolve('g', sources.g, { sources: sources })).y, { vars: ['total'], smps: ['all'], data: [[13]] });
+  assert.equal(sourceAxis('j', sources), 'smps');
+  // Sources that are not grouped still follow the shared axis, and a side's own axis always wins.
+  assert.equal(sourceAxis('k', { a: { kind: 'inline', value: {} }, k: { kind: 'join', left: 'a', right: 'a', axis: 'vars' } }), 'vars');
+  assert.equal(sourceAxis('k', { l: sources.l, k: { kind: 'join', left: 'l', right: 'l', leftAxis: 'vars' } }), 'vars');
 });
 
 test('a join rejects a missing input and a cycle without fetching', async function () {

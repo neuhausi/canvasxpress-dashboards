@@ -1535,14 +1535,46 @@ function transposeCxData(data) {
 function sourceAxis(ref, sources, seen) {
   var src = sources && Object.prototype.hasOwnProperty.call(sources, ref) ? sources[ref] : null;
   if (!src) return 'smps';
+  if (isGrouped(src)) return 'smps';
   if (src.kind === 'join') {
-    if (src.leftAxis || src.axis) return src.leftAxis || src.axis;
     seen = seen || Object.create(null);
     if (ref in seen) return 'smps';
     seen[ref] = true;
-    return sourceAxis(src.left, sources, seen);
+    return joinSideAxis(src, 'left', sources, seen);
   }
   return src.axis || 'smps';
+}
+
+/**
+ * Whether a source's `pushdown` aggregates. Its result always has one sample
+ * per group, whatever the row axis of the data it was computed from.
+ * @param {object} src - Data source spec.
+ * @returns {boolean} True when it groups or measures.
+ * @private
+ */
+function isGrouped(src) {
+  var p = src && src.pushdown;
+  return !!p && typeof p === 'object' && !!((p.groupBy && p.groupBy.length) || (p.measures && p.measures.length));
+}
+
+/**
+ * The row axis a join reads one of its inputs along: the side's own
+ * `leftAxis` / `rightAxis`, else the join's shared `axis`, else the input
+ * source's axis. A grouped input ignores the shared `axis`: its rows are
+ * always samples, so `axis: "vars"` would read its measures as the rows.
+ * The left side's axis is also the row axis of the joined rows.
+ * @param {object} join - The join source spec.
+ * @param {('left'|'right')} side - Which input.
+ * @param {object} sources - The spec's data map.
+ * @param {object} [seen] - Refs already visited (cycle guard).
+ * @returns {('smps'|'vars')} The row axis.
+ * @public
+ */
+function joinSideAxis(join, side, sources, seen) {
+  if (join[side + 'Axis']) return join[side + 'Axis'];
+  var input = sources && Object.prototype.hasOwnProperty.call(sources, join[side]) ? sources[join[side]] : null;
+  if (join.axis && !isGrouped(input)) return join.axis;
+  return sourceAxis(join[side], sources, seen);
 }
 
 /**
@@ -2229,6 +2261,41 @@ function pivotedToCx(header, keyCount, rows) {
 }
 
 /**
+ * An aggregate as a CanvasXpress data object: {@link rowsToCx}, except that a
+ * measure with some missing results stays a variable. A group with nothing to
+ * aggregate gives null (as SQL), which must not turn the whole measure into an
+ * annotation and leave the chart with no data.
+ * @param {string[]} header - Column names: the group columns, then the measures.
+ * @param {number} groupCount - How many leading columns are groups.
+ * @param {Array[]} rows - The rows.
+ * @returns {object} The CanvasXpress data object.
+ */
+function aggregateToCx(header, groupCount, rows) {
+  var out = rowsToCx(header, rows);
+  var vars = [];
+  var data = [];
+  for (var c = 1; c < header.length; c++) {
+    var name = header[c];
+    var at = out.y.vars.indexOf(name);
+    var values = at > -1 ? out.y.data[at] : rows.map(function (row) { return row[c]; });
+    if (at === -1) {
+      var present = values.filter(function (v) { return !isNullValue(v); });
+      var numeric = c >= groupCount && present.length > 0 &&
+        present.every(function (v) { return typeof v === 'number' && isFinite(v); });
+      if (!numeric) continue;
+      values = values.map(function (v) { return isNullValue(v) ? null : v; });
+      delete out.x[name];
+    }
+    vars.push(name);
+    data.push(values);
+  }
+  out.y.vars = vars;
+  out.y.data = data;
+  if (out.x && !Object.keys(out.x).length) delete out.x;
+  return out;
+}
+
+/**
  * Rows mode: keep rows and columns, sort, limit; keep each column's kind.
  * @param {object} data - Source data.
  * @param {string} axis - Row axis.
@@ -2319,7 +2386,7 @@ function aggregate(rows, groupBy, measures, query, column) {
     return table[i][header.indexOf(name)];
   });
   if (typeof query.limit === 'number') order = order.slice(0, query.limit);
-  return rowsToCx(header, order.map(function (i) { return table[i]; }));
+  return aggregateToCx(header, header.length - measures.length, order.map(function (i) { return table[i]; }));
 }
 
 /**
@@ -3823,7 +3890,7 @@ function createDataStore(options) {
     return function (data) {
       var where = typeof opts.where === 'function' ? opts.where(ref) : null;
       var query = JSON.parse(pushdownQuery(sourceSpec.pushdown, opts.params, where));
-      var axis = sourceSpec.kind === 'join' ? sourceAxis(ref, opts.sources || {}) : (sourceSpec.axis || 'smps');
+      var axis = sourceSpec.kind === 'join' ? joinSideAxis(sourceSpec, 'left', opts.sources || {}) : (sourceSpec.axis || 'smps');
       return pivoted(sourceSpec)(runPushdown(data, query, axis));
     };
   }
@@ -4094,9 +4161,8 @@ function resolveJoin(store, ref, sourceSpec, opts) {
     return joinData(inputs[0], inputs[1], {
       on: sourceSpec.on,
       how: sourceSpec.how,
-      // Each side defaults to its input source's own row axis.
-      leftAxis: sourceSpec.leftAxis || sourceSpec.axis || sourceAxis(sourceSpec.left, sources),
-      rightAxis: sourceSpec.rightAxis || sourceSpec.axis || sourceAxis(sourceSpec.right, sources),
+      leftAxis: joinSideAxis(sourceSpec, 'left', sources),
+      rightAxis: joinSideAxis(sourceSpec, 'right', sources),
       suffix: sourceSpec.suffix,
       leftName: sourceSpec.left,
       rightName: sourceSpec.right

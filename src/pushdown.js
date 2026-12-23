@@ -246,6 +246,41 @@ function pivotedToCx(header, keyCount, rows) {
 }
 
 /**
+ * An aggregate as a CanvasXpress data object: {@link rowsToCx}, except that a
+ * measure with some missing results stays a variable. A group with nothing to
+ * aggregate gives null (as SQL), which must not turn the whole measure into an
+ * annotation and leave the chart with no data.
+ * @param {string[]} header - Column names: the group columns, then the measures.
+ * @param {number} groupCount - How many leading columns are groups.
+ * @param {Array[]} rows - The rows.
+ * @returns {object} The CanvasXpress data object.
+ */
+function aggregateToCx(header, groupCount, rows) {
+  var out = rowsToCx(header, rows);
+  var vars = [];
+  var data = [];
+  for (var c = 1; c < header.length; c++) {
+    var name = header[c];
+    var at = out.y.vars.indexOf(name);
+    var values = at > -1 ? out.y.data[at] : rows.map(function (row) { return row[c]; });
+    if (at === -1) {
+      var present = values.filter(function (v) { return !isNullValue(v); });
+      var numeric = c >= groupCount && present.length > 0 &&
+        present.every(function (v) { return typeof v === 'number' && isFinite(v); });
+      if (!numeric) continue;
+      values = values.map(function (v) { return isNullValue(v) ? null : v; });
+      delete out.x[name];
+    }
+    vars.push(name);
+    data.push(values);
+  }
+  out.y.vars = vars;
+  out.y.data = data;
+  if (out.x && !Object.keys(out.x).length) delete out.x;
+  return out;
+}
+
+/**
  * Rows mode: keep rows and columns, sort, limit; keep each column's kind.
  * @param {object} data - Source data.
  * @param {string} axis - Row axis.
@@ -336,7 +371,7 @@ function aggregate(rows, groupBy, measures, query, column) {
     return table[i][header.indexOf(name)];
   });
   if (typeof query.limit === 'number') order = order.slice(0, query.limit);
-  return rowsToCx(header, order.map(function (i) { return table[i]; }));
+  return aggregateToCx(header, header.length - measures.length, order.map(function (i) { return table[i]; }));
 }
 
 /**

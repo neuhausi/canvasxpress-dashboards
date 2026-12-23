@@ -5,6 +5,14 @@ Notable changes to `canvasxpress-dashboards` (the npm package) and its server
 
 ## Unreleased
 
+### Fixes: grouped sources with gaps, and joins of grouped sources
+- A grouped source (`pushdown` with `measures`) whose measure has no value for some groups keeps
+  that measure as a variable with a gap. One missing group used to turn the whole measure into an
+  annotation, so the chart showed "No data".
+- A join with `axis: "vars"` over grouped sources reads their rows as samples, which is how a
+  grouped result is always laid out. It used to fail with `join key "smps" not found`. A side's own
+  `leftAxis` / `rightAxis` still wins.
+
 ### Datasets: column roles
 - Every dataset column now has a **role** (`measure`, `dimension`, `time`, `key` or `text`) and a
   small profile: its type, how many distinct values it has, a few of them (all of them up to 20),
